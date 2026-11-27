@@ -1,13 +1,5 @@
 // swift-tools-version: 5.7
-import Foundation
 import PackageDescription
-
-let packageRoot = URL(fileURLWithPath: #filePath).deletingLastPathComponent().path
-let unicornRoot = URL(fileURLWithPath: packageRoot)
-    .deletingLastPathComponent()
-    .appendingPathComponent("unicorn-ios")
-    .path
-let unicornStaticLib = "\(unicornRoot)/build-ios/out/lib/libunicorn.a"
 
 let package = Package(
     name: "AnisetteToolkit",
@@ -23,22 +15,23 @@ let package = Package(
     ],
     dependencies: [],
     targets: [
+        .binaryTarget(
+            name: "Unicorn",
+            url: "https://github.com/lekhanh9/unicorn-ios/releases/download/v2.1.4-tci/UnicornTCI.xcframework.zip",
+            checksum: "ad9fc4ffee190a0a368793fb6347380e2db513c87fa1f41c58dad07d07ae8dc0"
+        ),
         .target(
             name: "CAnisetteCore",
+            dependencies: ["Unicorn"],
             path: "Native",
             publicHeadersPath: "include",
             cSettings: [
-                .headerSearchPath("."),
-                .headerSearchPath("../../unicorn-ios/include"),
-                .headerSearchPath("../../unicorn-ios/build-ios/out/include")
+                .headerSearchPath(".")
             ],
             cxxSettings: [
-                .headerSearchPath("."),
-                .headerSearchPath("../../unicorn-ios/include"),
-                .headerSearchPath("../../unicorn-ios/build-ios/out/include")
+                .headerSearchPath(".")
             ],
             linkerSettings: [
-                .unsafeFlags([unicornStaticLib]),
                 .linkedLibrary("z"),
                 .linkedLibrary("compression"),
                 .linkedFramework("CoreFoundation"),

@@ -90,7 +90,7 @@ public struct AnisetteHTTPResponse: Equatable, Sendable {
 
 /// Optional zero-dependency POSIX HTTP/1.1 loopback server (`http://127.0.0.1:6969`)
 /// allowing SideStore / AltStore / external sideload apps to fetch Anisette headers locally.
-public final class AnisetteLocalServer {
+public final class AnisetteLocalServer: @unchecked Sendable {
     public let host: String
     public let port: UInt16
 
