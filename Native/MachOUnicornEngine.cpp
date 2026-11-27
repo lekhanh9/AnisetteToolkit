@@ -609,6 +609,50 @@ void MachOUnicornEngine::handle_svc(uint16_t svc_imm) {
         return;
     }
 
+    // Apple ARM64 special-ABI compiler/ARC helpers:
+    // 1. ___chkstk_darwin takes stack probe size in x9 and preserves all registers.
+    //    Calling host ___chkstk_darwin via the C ABI bridge passes garbage in x9 and walks
+    //    off the host thread stack into the guard page. Our VM stack is flat pre-mapped RW.
+    if (entry.symbol_name == "___chkstk_darwin" ||
+        entry.symbol_name == "__chkstk_darwin" ||
+        entry.symbol_name == "___chkstk_darwin_probe") {
+        return;
+    }
+
+    // 2. _objc_retain_xN / _objc_release_xN pass the object in guest register xN (not x0)
+    //    and preserve all other registers including x0/x1.
+    if (entry.symbol_name.rfind("_objc_retain_x", 0) == 0) {
+        const char *num = entry.symbol_name.c_str() + 14;
+        if (*num >= '0' && *num <= '9') {
+            int reg_idx = std::atoi(num);
+            if (reg_idx >= 0 && reg_idx <= 28) {
+                static auto fn_retain = reinterpret_cast<void *(*)(void *)>(dlsym(RTLD_DEFAULT, "objc_retain"));
+                uint64_t val = 0;
+                uc_reg_read(uc_, kXRegIds[reg_idx], &val);
+                if (val != 0 && fn_retain) {
+                    val = reinterpret_cast<uint64_t>(fn_retain(reinterpret_cast<void *>(val)));
+                    uc_reg_write(uc_, kXRegIds[reg_idx], &val);
+                }
+                return;
+            }
+        }
+    }
+    if (entry.symbol_name.rfind("_objc_release_x", 0) == 0) {
+        const char *num = entry.symbol_name.c_str() + 15;
+        if (*num >= '0' && *num <= '9') {
+            int reg_idx = std::atoi(num);
+            if (reg_idx >= 0 && reg_idx <= 28) {
+                static auto fn_release = reinterpret_cast<void (*)(void *)>(dlsym(RTLD_DEFAULT, "objc_release"));
+                uint64_t val = 0;
+                uc_reg_read(uc_, kXRegIds[reg_idx], &val);
+                if (val != 0 && fn_release) {
+                    fn_release(reinterpret_cast<void *>(val));
+                }
+                return;
+            }
+        }
+    }
+
     uint64_t x[8] = {0};
     for (int i = 0; i < 8; ++i) uc_reg_read(uc_, kXRegIds[i], &x[i]);
     uint64_t sp = 0;
