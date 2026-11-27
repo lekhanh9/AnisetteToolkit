@@ -17,8 +17,8 @@ let package = Package(
     targets: [
         .binaryTarget(
             name: "Unicorn",
-            url: "https://github.com/lekhanh9/unicorn-ios/releases/download/v2.1.4-tci/UnicornTCI.xcframework.zip",
-            checksum: "ad9fc4ffee190a0a368793fb6347380e2db513c87fa1f41c58dad07d07ae8dc0"
+            url: "https://github.com/lekhanh9/unicorn-ios/releases/download/v2.1.4-tci.2/UnicornTCI.xcframework.zip",
+            checksum: "2b446d736f327bfa3f1f5bf891dc752acb188d3f57c8c7ae38b7891b1c58e0ac"
         ),
         .target(
             name: "CAnisetteCore",
