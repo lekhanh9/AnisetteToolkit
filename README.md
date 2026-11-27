@@ -1,84 +1,59 @@
 # AnisetteToolkit
 
-Standalone SwiftPM toolkit built on top of `unicorn-ios` (`CoreADISwift` + `UnicornSwift`) for direct Anisette communication with **SideStore**, **AltStore**, **Feather**, and sideloaded iOS apps.
+On-device iOS Apple CoreADI (`adid` + `akd`) toolkit for **non-jailbroken iOS 14.0+ sideload apps** (SideStore, AltStore, Feather, custom signers), backed by **`unicorn-ios` in pure-C TCI mode (ZERO JIT, ZERO jailbreak, ZERO Apple binaries bundled in git/IPA)**.
 
-## Features
+## Architecture
 
-- **Dual-Mode CoreADI Backend**: Inherits `CoreADIEngine` from `../unicorn-ios` — runs in-process **Native** mode first and falls back seamlessly to **Unicorn ARM64 Emulation**.
-- **Built-in Apple GrandSlam Provisioning**: Pure-Swift `AnisetteProvisioner` handles `startMachineProvisioning` → `CoreADIEngine.startProvisioning` → `finishMachineProvisioning` → `CoreADIEngine.endProvisioning` to generate and persist `adi.pb` automatically.
-- **Direct In-Process Swift API**: Drop-in `AnisetteData` & `URLRequest` header injection for sideloaded apps linking `AnisetteToolkit` directly (zero external server needed).
-- **Embedded Local HTTP Server (`AnisetteLocalServer`)**: Zero-dependency POSIX loopback server (`http://127.0.0.1:6969`) compatible with SideStore / AltStore Anisette v1 & v3 endpoints.
+- **`../unicorn-ios`**: Pure-C Unicorn Engine compiled with `-DUNICORN_ENABLE_TCI=ON` (Tiny Code Interpreter) for iOS 14.0+ ARM64. Allocates only `PROT_READ | PROT_WRITE` pages — never calls `MAP_JIT` or `mprotect(PROT_EXEC)`.
+- **`Native/` (`CAnisetteCore`, C++17)**:
+  - `MachOUnicornEngine`: Maps genuine iOS ARM64 Mach-O `adid` & `akd` into RW memory 1:1 and executes them inside Unicorn ARM64 TCI with dynamic `LC_MAIN` entry discovery, `LC_DYLD_CHAINED_FIXUPS` resolution, dynamic ObjC `AKADIProxy` method resolution, SVC host thunks, reentrant `GuestCallFrame` stack, in-VM MIG RPC loopback, and synchronous XPC loopback.
+  - `ADISandboxHooks`: Isolates `adi.pb` storage inside the app sandbox, overrides `UniqueDeviceID` via `MGCopyAnswer`, and satisfies `SecTask` / `ptrace` / `bootstrap` checks.
+  - `AnisetteCore`: Minimal pure-C ABI (`CAnisetteCore.h`) + pure-zlib `.zip` extractor (`atk_zip_extract_entry`).
+- **`Sources/AnisetteToolkit/` (Swift)**:
+  - `AnisetteBinaryManager`: On first app launch, downloads `adid` and `akd` from app/user-configured URLs (direct links or a `.zip` bundle) or imports local files, verifies Mach-O 64-bit magic + optional SHA-256, and caches them inside `Application Support/AnisetteToolkit/bins/`. **Zero Apple binaries are committed to the repo or bundled in the IPA.**
+  - `AnisetteClient`: Async Swift API + automatic Apple GrandSlam provisioning (`GsService2/lookup` → `midStartProvisioning` → `midFinishProvisioning`) + OTP generation (`AnisetteData`).
+  - `AnisetteLocalServer`: Optional zero-dependency POSIX HTTP/1.1 loopback server (`http://127.0.0.1:6969`) compatible with SideStore & AltStore v1/v3 Anisette Server URLs.
 
-## Prerequisites
+## Build Prerequisite
 
-Build the static Unicorn iOS core library inside `../unicorn-ios` first:
+Build the static iOS 14+ ARM64 TCI Unicorn library inside `../unicorn-ios`:
 
 ```sh
 cd ../unicorn-ios
 sh scripts/build_ios.sh
 ```
 
-This creates `../unicorn-ios/build-ios/out/lib/libunicorn.a` which `AnisetteToolkit` links transitively via `Package.swift`.
-
-## SwiftPM Integration
-
-Add `AnisetteToolkit` to your app's `Package.swift` (or via Xcode **Add Package Dependencies → Add Local...**):
-
-```swift
-dependencies: [
-    .package(path: "../AnisetteToolkit")
-],
-targets: [
-    .target(
-        name: "YourSideloadApp",
-        dependencies: [
-            .product(name: "AnisetteToolkit", package: "AnisetteToolkit")
-        ]
-    )
-]
-```
-
-## Usage
-
-### 1. Direct Swift API (Inside a Sideload App / SideStore Fork)
+## Quick Start (Inside a Sideloaded iOS App)
 
 ```swift
 import Foundation
 import AnisetteToolkit
 
-let toolkit = AnisetteToolkit.shared
-try toolkit.initialize() // loads/creates isolated storage + boots CoreADIEngine
+let client = AnisetteClient()
 
-// Sync or async/await (auto-provisions with Apple GrandSlam if adi.pb is missing)
-let anisette = try await toolkit.fetchAnisetteDataAsync()
+// 1. On first launch, download & cache `adid` + `akd` (from direct URLs or a .zip bundle)
+try await client.prepareAndInitialize(
+    from: .directURLs(
+        adidURL: adidDownloadURL,
+        akdURL: akdDownloadURL,
+        adidSHA256: expectedAdidSha256,
+        akdSHA256: expectedAkdSha256
+    )
+)
+// Or from a single .zip archive containing "adid" and "akd":
+// try await client.prepareAndInitialize(from: .zipArchiveURL(bundleZipURL))
+
+// 2. Generate genuine iOS Anisette headers on-device (auto-provisions on first run)
+let anisette = try await client.getAnisetteData()
 
 var request = URLRequest(url: URL(string: "https://gsa.apple.com/grandslam/GsService2")!)
 anisette.apply(to: &request)
 ```
 
-### 2. Local Loopback HTTP Server (For SideStore / AltStore Anisette URL)
+## Optional Local Server for SideStore / AltStore
 
 ```swift
-import AnisetteToolkit
-
-let toolkit = AnisetteToolkit.shared
-try toolkit.initialize()
-try toolkit.startLocalServer(host: "127.0.0.1", port: 6969)
+let server = AnisetteLocalServer(client: client, host: "127.0.0.1", port: 6969)
+try server.start()
+// Point SideStore / AltStore Anisette Server URL to: http://127.0.0.1:6969
 ```
-
-Then configure SideStore / AltStore's **Anisette Server URL** to:
-
-```text
-http://127.0.0.1:6969
-```
-
-### Supported Local HTTP Endpoints
-
-| Method & Path | Purpose |
-| --- | --- |
-| `GET /` | SideStore / AltStore Anisette v1 JSON headers (`X-Apple-I-MD`, `X-Apple-I-MD-M`, `X-Apple-I-MD-RINFO`, `X-Apple-I-MD-LU`, `X-Mme-Device-Id`, `X-Mme-Client-Info`, ...) |
-| `GET /v1/headers`, `GET /headers` | Same as `GET /` (supports optional `?dsid=<UInt64>`) |
-| `GET /v3/client_info` | SideStore Anisette v3 client info (`client_info`, `user_agent`) |
-| `POST /v3/get_headers` | SideStore Anisette v3 headers JSON |
-| `POST /v1/provision`, `POST /provision` | Provisioning actions: `auto`, `start`, `end`, `cancel` |
-| `GET /status`, `GET /health` | Engine mode (`native` / `unicorn`), provisioning state, device ID, storage path |

@@ -1,0 +1,103 @@
+#ifndef C_ANISETTE_CORE_H
+#define C_ANISETTE_CORE_H
+
+#include <stddef.h>
+#include <stdint.h>
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+typedef enum {
+    ATK_OK                  = 0,
+    ATK_ERR_INVALID_ARG     = -1,
+    ATK_ERR_NOT_INITIALIZED = -2,
+    ATK_ERR_BINARY_MISSING  = -3,
+    ATK_ERR_INIT_FAILED     = -4,
+    ATK_ERR_IO              = -5,
+
+    /* Apple CoreADI status codes */
+    ATK_ADI_NOT_PROVISIONED = -45061,
+    ATK_ADI_NEEDS_SYNC      = -45044
+} atk_status_t;
+
+typedef struct {
+    uint8_t *data;
+    size_t length;
+} atk_buffer_t;
+
+void atk_free_buffer(atk_buffer_t *buf);
+void atk_free_string(char *str);
+void atk_set_logging(int enabled);
+
+/*
+ * Initialize the single-VM Unicorn ARM64 TCI CoreADI runtime with user-provided/downloaded
+ * Mach-O `adid` and `akd` binaries (pure RW mapping, ZERO JIT, ZERO PROT_EXEC).
+ */
+int32_t atk_init(
+    const char *adid_path,
+    const char *akd_path,
+    const char *storage_dir,
+    const char *custom_udid,
+    char **out_error
+);
+
+int32_t atk_is_ready(void);
+int32_t atk_is_machine_provisioned(uint64_t dsid);
+
+int32_t atk_get_routing_info(uint64_t dsid, uint64_t *out_routing_info);
+int32_t atk_set_routing_info(uint64_t dsid, uint64_t routing_info);
+
+int32_t atk_request_otp(
+    uint64_t dsid,
+    atk_buffer_t *out_mid,
+    atk_buffer_t *out_otp,
+    char **out_error
+);
+
+int32_t atk_start_provisioning(
+    uint64_t dsid,
+    const uint8_t *spim,
+    size_t spim_len,
+    atk_buffer_t *out_cpim,
+    uint32_t *out_session,
+    char **out_error
+);
+
+int32_t atk_end_provisioning(
+    uint32_t session,
+    const uint8_t *ptm,
+    size_t ptm_len,
+    const uint8_t *tk,
+    size_t tk_len,
+    char **out_error
+);
+
+int32_t atk_destroy_session(uint32_t session);
+
+int32_t atk_synchronize(
+    uint64_t dsid,
+    const uint8_t *sim,
+    size_t sim_len,
+    atk_buffer_t *out_mid,
+    atk_buffer_t *out_srm,
+    char **out_error
+);
+
+int32_t atk_erase_provisioning(uint64_t dsid);
+
+/*
+ * Extract a named entry from a ZIP archive using system zlib inflate.
+ */
+int32_t atk_zip_extract_entry(
+    const char *zip_path,
+    const char *entry_name,
+    const char *dest_path,
+    char **out_error
+);
+
+#ifdef __cplusplus
+}
+#endif
+
+#endif /* C_ANISETTE_CORE_H */
