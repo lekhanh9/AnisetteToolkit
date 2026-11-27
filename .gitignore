@@ -1,0 +1,11 @@
+.DS_Store
+/.build
+/.swiftpm
+/Packages
+xcuserdata/
+DerivedData/
+*.xcodeproj
+*.xcworkspace
+adi/
+adi.pb
+device_profile.json
