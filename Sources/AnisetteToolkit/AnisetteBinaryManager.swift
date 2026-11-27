@@ -106,7 +106,7 @@ public enum AnisetteBinaryManager {
         }
 
         try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
-            DispatchQueue.global(qos: .userInitiated).async {
+            AnisetteLargeStackWorker.shared.enqueue {
                 let ctx = IPSWRangeReaderContext(url: url, urlSession: urlSession)
                 defer { ctx.closeFileIfNeeded() }
 

@@ -385,13 +385,61 @@ public final class AnisetteClient: @unchecked Sendable {
 
     private func runBlocking<T>(_ work: @escaping () throws -> T) async throws -> T {
         try await withCheckedThrowingContinuation { continuation in
-            DispatchQueue.global(qos: .userInitiated).async {
+            AnisetteLargeStackWorker.shared.enqueue {
                 do {
                     continuation.resume(returning: try work())
                 } catch {
                     continuation.resume(throwing: error)
                 }
             }
+        }
+    }
+}
+
+/// Dedicated serial worker thread with an 8 MiB stack (GCD worker threads on iOS only get
+/// 512 KiB, which overflows inside Unicorn ARM64 TCI + nested CoreADI Mach IPC frames).
+internal final class AnisetteLargeStackWorker: @unchecked Sendable {
+    static let shared = AnisetteLargeStackWorker()
+
+    private let condition = NSCondition()
+    private var queue: [() -> Void] = []
+    private let thread: WorkerThread
+
+    private init() {
+        let workerThread = WorkerThread()
+        workerThread.name = "AnisetteToolkit.CoreADIWorker"
+        workerThread.qualityOfService = .userInitiated
+        workerThread.stackSize = 8 * 1024 * 1024
+        self.thread = workerThread
+        workerThread.owner = self
+        workerThread.start()
+    }
+
+    func enqueue(_ block: @escaping () -> Void) {
+        condition.lock()
+        queue.append(block)
+        condition.signal()
+        condition.unlock()
+    }
+
+    fileprivate func runLoop() {
+        while true {
+            condition.lock()
+            while queue.isEmpty {
+                condition.wait()
+            }
+            let work = queue.removeFirst()
+            condition.unlock()
+            autoreleasepool {
+                work()
+            }
+        }
+    }
+
+    private final class WorkerThread: Thread {
+        weak var owner: AnisetteLargeStackWorker?
+        override func main() {
+            owner?.runLoop()
         }
     }
 }
