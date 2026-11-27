@@ -65,8 +65,7 @@ struct MigGuestState {
     mach_msg_size_t recv_size = 0;
     mach_port_t recv_name = MACH_PORT_NULL;
     mach_port_t client_reply_port = MACH_PORT_NULL;
-    vm_address_t ool_copy_addr = 0;
-    vm_size_t ool_copy_size = 0;
+    std::vector<std::pair<vm_address_t, vm_size_t>> ool_copies;
 };
 
 struct Ret128 {
@@ -469,6 +468,20 @@ uint64_t MachOUnicornEngine::clone_guest_block(uint64_t block_ptr) {
 void MachOUnicornEngine::on_interrupt(uc_engine *uc, uint32_t intno, void *user_data) {
     auto *self = static_cast<MachOUnicornEngine *>(user_data);
     if (intno != 2 || !self) {
+        uint64_t pc = 0, lr = 0, sp = 0, x16 = 0;
+        uc_reg_read(uc, UC_ARM64_REG_PC, &pc);
+        uc_reg_read(uc, UC_ARM64_REG_X30, &lr);
+        uc_reg_read(uc, UC_ARM64_REG_SP, &sp);
+        uc_reg_read(uc, UC_ARM64_REG_X16, &x16);
+        uint32_t insn = read_u32_addr(pc);
+        log_msg("[AnisetteToolkit] Non-SVC interrupt intno=%u at PC=0x%llx (adid+0x%llx) LR=0x%llx (adid+0x%llx) X16=0x%llx insn=0x%08x\n",
+                intno,
+                static_cast<unsigned long long>(pc),
+                self && self->adid_mem_ ? static_cast<unsigned long long>(pc - reinterpret_cast<uint64_t>(self->adid_mem_)) : 0ULL,
+                static_cast<unsigned long long>(lr),
+                self && self->adid_mem_ ? static_cast<unsigned long long>(lr - reinterpret_cast<uint64_t>(self->adid_mem_)) : 0ULL,
+                static_cast<unsigned long long>(x16),
+                insn);
         uc_emu_stop(uc);
         return;
     }
@@ -561,23 +574,27 @@ void MachOUnicornEngine::handle_svc(uint16_t svc_imm) {
             req_hdr->msgh_size = exact_req_size;
 
             if ((req_hdr->msgh_bits & MACH_MSGH_BITS_COMPLEX) &&
-                exact_req_size >= sizeof(CoreADIMigRequestPacket)) {
-                auto *pkt = reinterpret_cast<CoreADIMigRequestPacket *>(state->req_buf);
-                if (pkt->body.msgh_descriptor_count >= 1 &&
-                    pkt->ool.type == MACH_MSG_OOL_DESCRIPTOR &&
-                    pkt->ool.address != nullptr &&
-                    pkt->ool.size > 0 &&
-                    !pkt->ool.deallocate) {
-                    vm_address_t copy_addr = 0;
-                    if (vm_allocate(mach_task_self(), &copy_addr, pkt->ool.size, VM_FLAGS_ANYWHERE) == KERN_SUCCESS) {
-                        std::memcpy(reinterpret_cast<void *>(copy_addr), pkt->ool.address, pkt->ool.size);
-                        pkt->ool.address = reinterpret_cast<void *>(copy_addr);
-                        pkt->ool.copy = MACH_MSG_VIRTUAL_COPY;
-                        state->ool_copy_addr = copy_addr;
-                        state->ool_copy_size = pkt->ool.size;
-                        pending_ool_copies_[copy_addr] = pkt->ool.size;
-                        map_host_range_in_vm(reinterpret_cast<void *>(copy_addr), pkt->ool.size, UC_PROT_ALL);
+                exact_req_size >= sizeof(mach_msg_header_t) + sizeof(mach_msg_body_t)) {
+                auto *body = reinterpret_cast<mach_msg_body_t *>(state->req_buf + sizeof(mach_msg_header_t));
+                uint32_t desc_count = body->msgh_descriptor_count;
+                size_t off = sizeof(mach_msg_header_t) + sizeof(mach_msg_body_t);
+                for (uint32_t d = 0; d < desc_count && off + sizeof(mach_msg_ool_descriptor_t) <= exact_req_size; ++d) {
+                    auto *ool = reinterpret_cast<mach_msg_ool_descriptor_t *>(state->req_buf + off);
+                    if (ool->type == MACH_MSG_OOL_DESCRIPTOR &&
+                        ool->address != nullptr &&
+                        ool->size > 0 &&
+                        !ool->deallocate) {
+                        vm_address_t copy_addr = 0;
+                        if (vm_allocate(mach_task_self(), &copy_addr, ool->size, VM_FLAGS_ANYWHERE) == KERN_SUCCESS) {
+                            std::memcpy(reinterpret_cast<void *>(copy_addr), ool->address, ool->size);
+                            ool->address = reinterpret_cast<void *>(copy_addr);
+                            ool->copy = MACH_MSG_VIRTUAL_COPY;
+                            state->ool_copies.emplace_back(copy_addr, ool->size);
+                            pending_ool_copies_[copy_addr] = ool->size;
+                            map_host_range_in_vm(reinterpret_cast<void *>(copy_addr), ool->size, UC_PROT_ALL);
+                        }
                     }
+                    off += sizeof(mach_msg_ool_descriptor_t);
                 }
             }
 
@@ -606,8 +623,8 @@ void MachOUnicornEngine::handle_svc(uint16_t svc_imm) {
                 reinterpret_cast<uint64_t>(state->req_buf),
                 reinterpret_cast<uint64_t>(state->rep_buf),
                 [this, state](uint64_t, SavedRegs &saved) {
-                    if (state->ool_copy_addr != 0) {
-                        auto ool_it = pending_ool_copies_.find(state->ool_copy_addr);
+                    for (const auto &ool_copy : state->ool_copies) {
+                        auto ool_it = pending_ool_copies_.find(ool_copy.first);
                         if (ool_it != pending_ool_copies_.end()) {
                             vm_deallocate(mach_task_self(), ool_it->first, ool_it->second);
                             pending_ool_copies_.erase(ool_it);
@@ -616,6 +633,9 @@ void MachOUnicornEngine::handle_svc(uint16_t svc_imm) {
 
                     auto *req = reinterpret_cast<mach_msg_header_t *>(state->req_buf);
                     auto *rep = reinterpret_cast<mach_msg_header_t *>(state->rep_buf);
+                    log_msg("[AnisetteToolkit] MIG id=%d req_sz=%u ools=%zu -> rep_id=%d rep_sz=%u\n",
+                            req->msgh_id, req->msgh_size, state->ool_copies.size(),
+                            rep->msgh_id, rep->msgh_size);
                     mach_msg_bits_t rep_complex = rep->msgh_bits & MACH_MSGH_BITS_COMPLEX;
                     rep->msgh_bits = MACH_MSGH_BITS(0, MACH_MSGH_BITS_REMOTE(req->msgh_bits)) | rep_complex;
                     rep->msgh_local_port = state->client_reply_port;
@@ -966,7 +986,6 @@ bool MachOUnicornEngine::apply_bind_1to1(int fd, intptr_t slide, const std::vect
                     sym_name.clear();
                     while (p < end && *p) sym_name += static_cast<char>(*p++);
                     if (p < end) ++p;
-                    addend = 0;
                     break;
                 case 0x50: break;
                 case 0x60: addend = read_sleb(); break;

@@ -33,6 +33,9 @@ void ensure_parent_dirs(const std::string &file_path) {
 
 std::string resolve_isolated_adi_path(const char *path) {
     if (!path || g_storage_dir.empty()) return "";
+    if (std::strncmp(path, g_storage_dir.c_str(), g_storage_dir.size()) == 0) {
+        return "";
+    }
     const char *base = std::strrchr(path, '/');
     const char *fname = base ? (base + 1) : path;
     if (std::strstr(fname, "adi") != nullptr && std::strstr(fname, ".pb") != nullptr) {

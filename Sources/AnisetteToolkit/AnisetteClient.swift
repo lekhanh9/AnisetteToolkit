@@ -64,7 +64,7 @@ public final class AnisetteClient: @unchecked Sendable {
                 adid.path,
                 akd.path,
                 self.config.storageDirectory.path,
-                self.config.localUserID,
+                self.config.deviceID,
                 &errPtr
             )
             defer { if let p = errPtr { atk_free_string(p) } }
@@ -76,7 +76,9 @@ public final class AnisetteClient: @unchecked Sendable {
     }
 
     public func isMachineProvisioned(dsid: UInt64 = 0) -> Bool {
-        atk_is_machine_provisioned(dsid) == 0
+        let target = (dsid == 0) ? AnisetteClientConfig.anonymousMachineDSID : dsid
+        if atk_is_machine_provisioned(target) == 0 { return true }
+        return dsid == 0 && atk_is_machine_provisioned(0) == 0
     }
 
     /// Generates fresh `AnisetteData` (auto-provisioning with Apple GrandSlam on first run if needed).
@@ -87,12 +89,12 @@ public final class AnisetteClient: @unchecked Sendable {
     ) async throws -> AnisetteData {
         guard isReady else { throw AnisetteError.notInitialized }
 
-        var effectiveDsid = dsid
+        let targetDsid = (dsid == 0) ? AnisetteClientConfig.anonymousMachineDSID : dsid
         do {
-            let (mid, otp) = try await requestOTP(dsid: effectiveDsid)
-            return buildAnisetteData(dsid: effectiveDsid, mid: mid, otp: otp, customHeaders: customHeaders)
+            let (mid, otp) = try await requestOTP(dsid: targetDsid)
+            return buildAnisetteData(dsid: targetDsid, mid: mid, otp: otp, customHeaders: customHeaders)
         } catch let AnisetteError.coreFailed(code, _) {
-            if effectiveDsid != 0 {
+            if dsid == 0 {
                 if let (mid, otp) = try? await requestOTP(dsid: 0) {
                     return buildAnisetteData(dsid: 0, mid: mid, otp: otp, customHeaders: customHeaders)
                 }
@@ -100,22 +102,22 @@ public final class AnisetteClient: @unchecked Sendable {
             guard autoProvision &&
                     (code == ATK_ADI_NOT_PROVISIONED.rawValue ||
                      code == ATK_ADI_NEEDS_SYNC.rawValue ||
-                     !isMachineProvisioned(dsid: 0)) else {
+                     !isMachineProvisioned(dsid: targetDsid)) else {
                 throw AnisetteError.coreFailed(code: code, message: "CoreADI OTP request failed (\(code))")
             }
         }
 
-        try await runGrandSlamProvisioning(dsid: 0, customHeaders: customHeaders)
-        effectiveDsid = 0
-        let (mid, otp) = try await requestOTP(dsid: effectiveDsid)
-        return buildAnisetteData(dsid: effectiveDsid, mid: mid, otp: otp, customHeaders: customHeaders)
+        try await runGrandSlamProvisioning(dsid: targetDsid, customHeaders: customHeaders)
+        let (mid, otp) = try await requestOTP(dsid: targetDsid)
+        return buildAnisetteData(dsid: targetDsid, mid: mid, otp: otp, customHeaders: customHeaders)
     }
 
     /// Executes Apple GrandSlam machine provisioning and writes genuine `adi.pb` into `config.storageDirectory`.
     public func provision(dsid: UInt64 = 0, force: Bool = false) async throws {
         guard isReady else { throw AnisetteError.notInitialized }
-        if !force && isMachineProvisioned(dsid: dsid) { return }
-        try await runGrandSlamProvisioning(dsid: dsid, customHeaders: [:])
+        let target = (dsid == 0) ? AnisetteClientConfig.anonymousMachineDSID : dsid
+        if !force && isMachineProvisioned(dsid: target) { return }
+        try await runGrandSlamProvisioning(dsid: target, customHeaders: [:])
     }
 
     public func requestOTP(dsid: UInt64 = 0) async throws -> (mid: Data, otp: Data) {
@@ -323,13 +325,15 @@ public final class AnisetteClient: @unchecked Sendable {
     private func makeGrandSlamRequest(url: URL, method: String, customHeaders: [String: String]) -> URLRequest {
         var req = URLRequest(url: url, timeoutInterval: config.requestTimeout)
         req.httpMethod = method
-        req.setValue("application/x-www-form-urlencoded", forHTTPHeaderField: "Content-Type")
+        req.setValue("text/x-xml-plist", forHTTPHeaderField: "Content-Type")
+        req.setValue("*/*", forHTTPHeaderField: "Accept")
         req.setValue(config.userAgent, forHTTPHeaderField: "User-Agent")
         req.setValue(config.deviceID, forHTTPHeaderField: "X-Mme-Device-Id")
         req.setValue(config.clientInfo, forHTTPHeaderField: "X-Mme-Client-Info")
-        req.setValue(config.clientInfo, forHTTPHeaderField: "X-MMe-Client-Info")
         req.setValue(config.localUserID, forHTTPHeaderField: "X-Apple-I-MD-LU")
-        req.setValue(config.appName, forHTTPHeaderField: "X-Apple-Client-App-Name")
+        req.setValue(config.serialNumber, forHTTPHeaderField: "X-Apple-I-SRL-NO")
+        req.setValue(config.locale, forHTTPHeaderField: "X-Apple-Locale")
+        req.setValue(config.timeZone, forHTTPHeaderField: "X-Apple-I-TimeZone")
         req.setValue(AnisetteData.formatISO8601UTC(Date()), forHTTPHeaderField: "X-Apple-I-Client-Time")
         for (k, v) in customHeaders {
             req.setValue(v, forHTTPHeaderField: k)

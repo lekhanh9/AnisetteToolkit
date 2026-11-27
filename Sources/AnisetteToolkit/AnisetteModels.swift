@@ -1,4 +1,5 @@
 import Foundation
+import CommonCrypto
 
 /// Runtime source for obtaining the Mach-O ARM64 `adid` and `akd` binaries on first launch
 /// so no proprietary Apple binaries are committed to source control or bundled in an IPA.
@@ -41,7 +42,7 @@ public struct AnisetteClientConfig: Equatable, Sendable {
     public var requestTimeout: TimeInterval
 
     public static let defaultIOSClientInfo =
-        "<iPhone10,2><iOS;16.7.16;20H358><com.apple.AuthKit/1 (com.apple.akd/1.0)>"
+        "<iPhone10,2> <iPhone OS;16.7.16;20H358> <com.apple.AuthKit/1 (com.apple.akd/1.0)>"
     public static let defaultIOSUserAgent =
         "akd/1.0 CFNetwork/1410.0.3 Darwin/22.6.0"
     public static let defaultLookupURL =
@@ -51,12 +52,13 @@ public struct AnisetteClientConfig: Equatable, Sendable {
     public static let defaultFinishProvisioningURL =
         URL(string: "https://gsa.apple.com/grandslam/MidService/finishMachineProvisioning")!
     public static let defaultRoutingInfo: UInt64 = 17106176
+    public static let anonymousMachineDSID: UInt64 = UInt64(bitPattern: -2)
 
     public init(
         binariesDirectory: URL = AnisetteClientConfig.defaultBinariesDirectory(),
         storageDirectory: URL = AnisetteClientConfig.defaultStorageDirectory(),
-        deviceID: String = UUID().uuidString.uppercased(),
-        localUserID: String = AnisetteClientConfig.generateRandomUDID(),
+        deviceID: String = AnisetteClientConfig.generateRandomUDID(),
+        localUserID: String? = nil,
         clientInfo: String = AnisetteClientConfig.defaultIOSClientInfo,
         userAgent: String = AnisetteClientConfig.defaultIOSUserAgent,
         appName: String = "com.apple.akd",
@@ -70,7 +72,7 @@ public struct AnisetteClientConfig: Equatable, Sendable {
         self.binariesDirectory = binariesDirectory
         self.storageDirectory = storageDirectory
         self.deviceID = deviceID
-        self.localUserID = localUserID
+        self.localUserID = localUserID ?? AnisetteClientConfig.sha256HexUpper(deviceID)
         self.clientInfo = clientInfo
         self.userAgent = userAgent
         self.appName = appName
@@ -102,6 +104,15 @@ public struct AnisetteClientConfig: Equatable, Sendable {
         let a = UUID().uuidString.replacingOccurrences(of: "-", with: "")
         let b = UUID().uuidString.replacingOccurrences(of: "-", with: "")
         return String((a + b).prefix(40)).uppercased()
+    }
+
+    public static func sha256HexUpper(_ value: String) -> String {
+        let data = Data(value.utf8)
+        var digest = [UInt8](repeating: 0, count: Int(CC_SHA256_DIGEST_LENGTH))
+        data.withUnsafeBytes { raw in
+            _ = CC_SHA256(raw.baseAddress, CC_LONG(data.count), &digest)
+        }
+        return digest.map { String(format: "%02X", $0) }.joined()
     }
 }
 
