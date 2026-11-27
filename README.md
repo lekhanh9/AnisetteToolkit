@@ -6,7 +6,7 @@ On-device iOS Apple CoreADI (`adid` + `akd`) toolkit for **non-jailbroken iOS 14
 
 - **`../unicorn-ios`**: Pure-C Unicorn Engine compiled with `-DUNICORN_ENABLE_TCI=ON` (Tiny Code Interpreter) for iOS 14.0+ ARM64. Allocates only `PROT_READ | PROT_WRITE` pages — never calls `MAP_JIT` or `mprotect(PROT_EXEC)`.
 - **`Native/` (`CAnisetteCore`, C++17)**:
-  - `MachOUnicornEngine`: Maps genuine iOS ARM64 Mach-O `adid` & `akd` into RW memory 1:1 and executes them inside Unicorn ARM64 TCI with dynamic `LC_MAIN` entry discovery, `LC_DYLD_CHAINED_FIXUPS` resolution, dynamic ObjC `AKADIProxy` method resolution, SVC host thunks, reentrant `GuestCallFrame` stack, in-VM MIG RPC loopback, and synchronous XPC loopback.
+  - `MachOUnicornEngine`: Maps genuine iOS ARM64 Mach-O `adid` & `akd` into RW memory 1:1 and executes them inside Unicorn ARM64 TCI with dynamic `LC_MAIN` entry discovery, `LC_DYLD_CHAINED_FIXUPS` resolution, dynamic ObjC `AKADIProxy` method resolution, dynamic FairPlayIOKit storage crypto SVC hooks (pure-software AES-128-CBC via CommonCrypto — **ZERO `FairPlayIOKitUserClient` private entitlement**), SVC host thunks, reentrant `GuestCallFrame` stack, in-VM MIG RPC loopback, and synchronous XPC loopback.
   - `ADISandboxHooks`: Isolates `adi.pb` storage inside the app sandbox, overrides `UniqueDeviceID` via `MGCopyAnswer`, and satisfies `SecTask` / `ptrace` / `bootstrap` checks.
   - `AnisetteCore`: Minimal pure-C ABI (`CAnisetteCore.h`) + pure-zlib `.zip` extractor (`atk_zip_extract_entry`).
 - **`Sources/AnisetteToolkit/` (Swift)**:

@@ -66,6 +66,8 @@ private:
     static constexpr size_t kThunkSize = 0x10000;     // 64 KB SVC thunk table
     static constexpr size_t kMagicRetSize = 0x4000;   // 16 KB return landing page
     static constexpr uint16_t kSvcBase = 0xAD10;
+    static constexpr uint16_t kSvcFairPlayEncrypt = 0xADFD;
+    static constexpr uint16_t kSvcFairPlayDecrypt = 0xADFE;
     static constexpr uint16_t kSvcFrameReturn = 0xADFF;
 
     static constexpr uint64_t kFakeXpcListener = 0xAD1D0001ULL;

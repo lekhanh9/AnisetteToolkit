@@ -1,6 +1,8 @@
 #include "MachOUnicornEngine.hpp"
 #include "ADISandboxHooks.hpp"
 
+#include <CommonCrypto/CommonCryptor.h>
+#include <CommonCrypto/CommonDigest.h>
 #include <algorithm>
 #include <cerrno>
 #include <cstdio>
@@ -28,10 +30,12 @@ namespace atk {
 
 namespace {
 
-constexpr uint64_t kAdidMainFallbackOffset     = 0xdeb98ULL;
-constexpr uint64_t kAdidMigDemuxFallbackOffset = 0x14d4ULL;
-constexpr uint32_t kMigCmpPattern              = 0x7112c01fU;
-constexpr uint32_t kMigCmpMask                 = 0xfffffc1fU;
+constexpr uint64_t kAdidMainFallbackOffset       = 0xdeb98ULL;
+constexpr uint64_t kAdidMigDemuxFallbackOffset   = 0x14d4ULL;
+constexpr uint64_t kAdidFpEncryptFallbackOffset  = 0x12a988ULL;
+constexpr uint64_t kAdidFpDecryptFallbackOffset  = 0x107860ULL;
+constexpr uint32_t kMigCmpPattern                = 0x7112c01fU;
+constexpr uint32_t kMigCmpMask                   = 0xfffffc1fU;
 
 // Verified iOS 16 ARM64 AKADIProxy fallback offsets (used only if ObjC scan misses a method)
 constexpr uint64_t kFallbackGetRoutingInfo     = 0x91e24ULL;
@@ -175,6 +179,41 @@ uintptr_t scan_mig_demux_in_buf(const void *text_base, size_t text_size) {
         }
     }
     return 0;
+}
+
+// Dynamically locate adid's twin FairPlayIOKit storage wrappers (encrypt & decrypt)
+// Signature: sub sp, sp, #0x40; stp x29, x30, [sp, #0x30]; add x29, sp, #0x30
+// followed by cmp x1, #0; ccmp x2, #0, #4, ne; cset w8, eq.
+// Decrypt places cmp x1, #0 at +7 insns; Encrypt places a mov/movk w9 before cmp (+9 insns).
+void scan_fairplay_storage_wrappers(
+    const void *text_base,
+    size_t text_size,
+    uint64_t *out_encrypt_addr,
+    uint64_t *out_decrypt_addr
+) {
+    *out_encrypt_addr = 0;
+    *out_decrypt_addr = 0;
+    const auto *code = static_cast<const uint32_t *>(text_base);
+    const size_t count = text_size / 4;
+    const uint64_t base = reinterpret_cast<uint64_t>(text_base);
+
+    for (size_t i = 0; i + 16 < count; ++i) {
+        if (code[i] == 0xD10103FFU && code[i + 1] == 0xA9037BFDU && code[i + 2] == 0x9100C3FDU) {
+            for (size_t j = 3; j < 14; ++j) {
+                if (code[i + j] == 0xF100003FU &&
+                    code[i + j + 1] == 0xFA401844U &&
+                    code[i + j + 2] == 0x1A9F07E8U) {
+                    uint64_t fn_addr = base + static_cast<uint64_t>(i) * 4ULL;
+                    if (j == 7 && *out_decrypt_addr == 0) {
+                        *out_decrypt_addr = fn_addr;
+                    } else if (j >= 8 && *out_encrypt_addr == 0) {
+                        *out_encrypt_addr = fn_addr;
+                    }
+                    break;
+                }
+            }
+        }
+    }
 }
 
 uint32_t read_u32_addr(uint64_t addr) {
@@ -493,6 +532,46 @@ void MachOUnicornEngine::on_interrupt(uc_engine *uc, uint32_t intno, void *user_
 }
 
 void MachOUnicornEngine::handle_svc(uint16_t svc_imm) {
+    if (svc_imm == kSvcFairPlayEncrypt || svc_imm == kSvcFairPlayDecrypt) {
+        const bool is_decrypt = (svc_imm == kSvcFairPlayDecrypt);
+        uint64_t x0 = 0, x1 = 0, x2 = 0, x3 = 0;
+        uc_reg_read(uc_, UC_ARM64_REG_X0, &x0);
+        uc_reg_read(uc_, UC_ARM64_REG_X1, &x1);
+        uc_reg_read(uc_, UC_ARM64_REG_X2, &x2);
+        uc_reg_read(uc_, UC_ARM64_REG_X3, &x3);
+
+        const auto *in_buf = reinterpret_cast<const uint8_t *>(x1);
+        auto *out_buf = reinterpret_cast<uint8_t *>(x2);
+        auto *io_len = reinterpret_cast<uint32_t *>(x3);
+        uint32_t len = io_len ? *io_len : 0;
+
+        uint64_t ret = static_cast<uint64_t>(-1);
+        if (in_buf && out_buf && len > 0 && (len % 16) == 0 && len <= 65536) {
+            std::string seed = "AnisetteToolkit-SW-FairPlay-v1:" + g_custom_udid;
+            uint8_t digest[CC_SHA256_DIGEST_LENGTH] = {0};
+            CC_SHA256(seed.data(), static_cast<CC_LONG>(seed.size()), digest);
+            uint8_t iv[16] = {0};
+            std::memcpy(iv, digest + 16, 16);
+
+            CCOperation cc_op = is_decrypt ? kCCDecrypt : kCCEncrypt;
+            std::vector<uint8_t> tmp(len);
+            size_t moved = 0;
+            CCCryptorStatus st = CCCrypt(
+                cc_op, kCCAlgorithmAES128, 0,
+                digest, 16, iv,
+                in_buf, len, tmp.data(), len, &moved);
+            if (st == kCCSuccess && moved == len) {
+                std::memcpy(out_buf, tmp.data(), len);
+                ret = 0;
+            }
+            log_msg("[AnisetteToolkit] SW-FairPlay %s (x0=%llu, len=%u) -> rc=%lld\n",
+                    is_decrypt ? "DECRYPT" : "ENCRYPT",
+                    static_cast<unsigned long long>(x0), len, static_cast<long long>(ret));
+        }
+        uc_reg_write(uc_, UC_ARM64_REG_X0, &ret);
+        return;
+    }
+
     if (svc_imm == kSvcFrameReturn) {
         if (call_stack_.empty()) {
             uc_emu_stop(uc_);
@@ -1253,16 +1332,35 @@ bool MachOUnicornEngine::load_adid(const std::string &adid_path, std::string &er
             break;
         }
     }
+
+    // Patch FairPlayIOKit storage crypto wrappers (encrypt & decrypt) with pure-software AES-128-CBC SVC hooks
+    // so non-jailbroken sideload apps require ZERO FairPlayIOKitUserClient private entitlements and ZERO JIT.
+    uint64_t fp_enc_addr = 0, fp_dec_addr = 0;
+    scan_fairplay_storage_wrappers(adid_mem_, text_sz, &fp_enc_addr, &fp_dec_addr);
+    if (!fp_enc_addr) fp_enc_addr = reinterpret_cast<uint64_t>(adid_mem_) + kAdidFpEncryptFallbackOffset;
+    if (!fp_dec_addr) fp_dec_addr = reinterpret_cast<uint64_t>(adid_mem_) + kAdidFpDecryptFallbackOffset;
+    {
+        uint32_t ret_instr = 0xD65F03C0U;
+        uint32_t svc_enc = 0xD4000001U | (static_cast<uint32_t>(kSvcFairPlayEncrypt) << 5);
+        uint32_t svc_dec = 0xD4000001U | (static_cast<uint32_t>(kSvcFairPlayDecrypt) << 5);
+        std::memcpy(reinterpret_cast<void *>(fp_enc_addr), &svc_enc, 4);
+        std::memcpy(reinterpret_cast<void *>(fp_enc_addr + 4), &ret_instr, 4);
+        std::memcpy(reinterpret_cast<void *>(fp_dec_addr), &svc_dec, 4);
+        std::memcpy(reinterpret_cast<void *>(fp_dec_addr + 4), &ret_instr, 4);
+    }
+
     uintptr_t scanned = scan_mig_demux_in_buf(adid_mem_, text_sz);
     mig_demux_addr_ = scanned
         ? static_cast<uint64_t>(scanned)
         : (reinterpret_cast<uint64_t>(adid_mem_) + kAdidMigDemuxFallbackOffset);
     adid_main_addr_ = reinterpret_cast<uint64_t>(adid_mem_) + (entry_off ? entry_off : kAdidMainFallbackOffset);
 
-    log_msg("[AnisetteToolkit] adid mapped 1:1 at %p (entry=0x%llx, mig_demux=0x%llx)\n",
+    log_msg("[AnisetteToolkit] adid mapped 1:1 at %p (entry=0x%llx, mig_demux=0x%llx, fp_enc=0x%llx, fp_dec=0x%llx)\n",
             adid_mem_,
             static_cast<unsigned long long>(adid_main_addr_),
-            static_cast<unsigned long long>(mig_demux_addr_));
+            static_cast<unsigned long long>(mig_demux_addr_),
+            static_cast<unsigned long long>(fp_enc_addr),
+            static_cast<unsigned long long>(fp_dec_addr));
     return true;
 }
 
