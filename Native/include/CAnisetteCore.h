@@ -119,6 +119,30 @@ int32_t atk_zip_extract_entry(
     char **out_error
 );
 
+/*
+ * Random-access byte range callback (returns 0 on success, non-zero on error).
+ */
+typedef int32_t (*atk_range_read_cb)(
+    uint64_t offset,
+    size_t length,
+    uint8_t *out_buf,
+    void *ctx
+);
+
+/*
+ * Extract `/usr/libexec/adid` and `/System/Library/PrivateFrameworks/AuthKit.framework/akd`
+ * directly from an official Apple IPSW over a random-access reader (e.g. HTTP Range requests
+ * against updates.cdn-apple.com). Downloads only ~10 MB of a 6+ GB IPSW.
+ */
+int32_t atk_extract_from_ipsw_reader(
+    uint64_t ipsw_total_size,
+    atk_range_read_cb read_cb,
+    void *cb_ctx,
+    const char *dest_adid_path,
+    const char *dest_akd_path,
+    char **out_error
+);
+
 #ifdef __cplusplus
 }
 #endif

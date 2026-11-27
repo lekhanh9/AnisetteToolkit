@@ -96,5 +96,9 @@ final class AnisetteToolkitTests: XCTestCase {
         )
         XCTAssertEqual(cfg.deviceID, cfg2.deviceID)
         XCTAssertEqual(cfg.localUserID, cfg2.localUserID)
+
+        // Confirm default official Apple CDN IPSW URL is valid HTTPS
+        XCTAssertEqual(AnisetteBinarySource.defaultAppleIOS16IPSWURL.scheme, "https")
+        XCTAssertEqual(AnisetteBinarySource.defaultAppleIOS16IPSWURL.host, "updates.cdn-apple.com")
     }
 }

@@ -263,7 +263,19 @@ mach_msg_return_t hook_mach_msg(
     return MACH_MSG_SUCCESS;
 }
 
+int hook_cxa_atexit(void (* /*func*/)(void *), void * /*arg*/, void * /*dso_handle*/) {
+    // Never register non-executable Unicorn RW guest pointers into host libsystem_c exit handlers.
+    return 0;
+}
+
+int hook_atexit(void (* /*func*/)(void)) {
+    return 0;
+}
+
 static const HookEntry s_hooks[] = {
+    {"___cxa_atexit",                         reinterpret_cast<void *>(&hook_cxa_atexit)},
+    {"_atexit",                               reinterpret_cast<void *>(&hook_atexit)},
+    {"_atexit_b",                             reinterpret_cast<void *>(&hook_atexit)},
     {"_container_system_path_for_identifier", reinterpret_cast<void *>(&hook_container_system_path)},
     {"_CFRunLoopRun",                         reinterpret_cast<void *>(&hook_CFRunLoopRun)},
     {"_ptrace",                               reinterpret_cast<void *>(&hook_ptrace)},

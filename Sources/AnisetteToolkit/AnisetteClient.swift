@@ -22,7 +22,7 @@ public final class AnisetteClient: @unchecked Sendable {
         } else {
             let cfg = URLSessionConfiguration.ephemeral
             cfg.timeoutIntervalForRequest = config.requestTimeout
-            cfg.timeoutIntervalForResource = config.requestTimeout
+            cfg.timeoutIntervalForResource = max(config.requestTimeout, 60)
             cfg.httpCookieAcceptPolicy = .always
             cfg.httpShouldSetCookies = true
             self.urlSession = URLSession(configuration: cfg)
@@ -33,9 +33,10 @@ public final class AnisetteClient: @unchecked Sendable {
         atk_set_logging(enabled ? 1 : 0)
     }
 
-    /// First-launch one-liner: downloads/caches `adid` & `akd` from `source` if missing, then boots Unicorn ARM64 TCI.
+    /// First-launch one-liner: extracts/caches `adid` & `akd` from `source` (defaults to Apple's
+    /// official CDN IPSW via ~10 MB HTTP Range requests) if missing, then boots Unicorn ARM64 TCI.
     public func prepareAndInitialize(
-        from source: AnisetteBinarySource,
+        from source: AnisetteBinarySource = .appleOfficialIPSW(),
         forceRedownload: Bool = false
     ) async throws {
         let (adidURL, akdURL) = try await AnisetteBinaryManager.ensureBinaries(

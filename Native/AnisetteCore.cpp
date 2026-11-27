@@ -1,5 +1,6 @@
 #include "include/CAnisetteCore.h"
 #include "ADISandboxHooks.hpp"
+#include "AppleIPSWExtractor.hpp"
 #include "MachOUnicornEngine.hpp"
 
 #include <CommonCrypto/CommonDigest.h>
@@ -28,8 +29,8 @@ struct CoreState {
 };
 
 CoreState &core() {
-    static CoreState instance;
-    return instance;
+    static auto *instance = new CoreState();
+    return *instance;
 }
 
 void set_err(char **out_err, const std::string &msg) {
@@ -674,6 +675,34 @@ int32_t atk_zip_extract_entry(
 
     set_err(out_error, std::string("ZIP entry not found: ") + entry_name);
     return ATK_ERR_IO;
+}
+
+int32_t atk_extract_from_ipsw_reader(
+    uint64_t ipsw_total_size,
+    atk_range_read_cb read_cb,
+    void *cb_ctx,
+    const char *dest_adid_path,
+    const char *dest_akd_path,
+    char **out_error
+) {
+    if (out_error) *out_error = nullptr;
+    if (!read_cb || !dest_adid_path || !dest_akd_path) {
+        set_err(out_error, "Invalid argument");
+        return ATK_ERR_INVALID_ARG;
+    }
+    std::string err;
+    int32_t rc = atk::extract_adid_akd_from_ipsw(
+        ipsw_total_size,
+        read_cb,
+        cb_ctx,
+        dest_adid_path,
+        dest_akd_path,
+        err
+    );
+    if (rc != ATK_OK && !err.empty()) {
+        set_err(out_error, err);
+    }
+    return rc;
 }
 
 } // extern "C"

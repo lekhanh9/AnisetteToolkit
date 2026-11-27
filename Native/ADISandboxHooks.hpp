@@ -46,6 +46,9 @@ mach_msg_return_t hook_mach_msg(
     mach_port_t notify
 );
 
+int hook_cxa_atexit(void (*func)(void *), void *arg, void *dso_handle);
+int hook_atexit(void (*func)(void));
+
 const HookEntry *get_hook_table(size_t *out_count);
 
 } // namespace atk

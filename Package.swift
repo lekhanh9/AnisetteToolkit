@@ -40,6 +40,7 @@ let package = Package(
             linkerSettings: [
                 .unsafeFlags([unicornStaticLib]),
                 .linkedLibrary("z"),
+                .linkedLibrary("compression"),
                 .linkedFramework("CoreFoundation"),
                 .linkedFramework("Security")
             ]
