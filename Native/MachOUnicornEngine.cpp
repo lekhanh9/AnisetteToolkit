@@ -278,6 +278,10 @@ bool MachOUnicornEngine::ensure_vm_initialized(std::string &err_out) {
         return false;
     }
 
+    // Limit TCG/TCI translation buffer to 16 MiB (Unicorn defaults to 1 GiB on 64-bit,
+    // which fails mmap with ENOMEM inside free-signed iOS apps without extended-virtual-addressing).
+    uc_ctl_set_tcg_buffer_size(uc_, 16U * 1024U * 1024U);
+
     // Enable ARM64 FP/NEON (CPACR_EL1.FPEN = 0b11)
     uint64_t cpacr = 0;
     uc_reg_read(uc_, UC_ARM64_REG_CPACR_EL1, &cpacr);
