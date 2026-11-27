@@ -2,14 +2,21 @@
 #include "ADISandboxHooks.hpp"
 #include "MachOUnicornEngine.hpp"
 
+#include <CommonCrypto/CommonDigest.h>
+#include <CoreFoundation/CoreFoundation.h>
+#include <TargetConditionals.h>
 #include <algorithm>
+#include <cctype>
+#include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <dlfcn.h>
 #include <fstream>
 #include <memory>
 #include <mutex>
 #include <string>
 #include <sys/stat.h>
+#include <sys/sysctl.h>
 #include <vector>
 #include <zlib.h>
 
@@ -62,6 +69,136 @@ uint32_t read_u32_le(const uint8_t *p) {
            (static_cast<uint32_t>(p[3]) << 24);
 }
 
+std::string read_sysctl_string(const char *name) {
+    size_t len = 0;
+    if (::sysctlbyname(name, nullptr, &len, nullptr, 0) != 0 || len <= 1 || len > 256) {
+        return "";
+    }
+    std::string out(len, '\0');
+    if (::sysctlbyname(name, &out[0], &len, nullptr, 0) != 0) {
+        return "";
+    }
+    while (!out.empty() && out.back() == '\0') out.pop_back();
+    return out;
+}
+
+std::string read_cfnetwork_version() {
+    std::string ver;
+    CFBundleRef bundle = CFBundleGetBundleWithIdentifier(CFSTR("com.apple.CFNetwork"));
+    if (!bundle) {
+        (void)dlopen("/System/Library/Frameworks/CFNetwork.framework/CFNetwork", RTLD_LAZY | RTLD_LOCAL);
+        bundle = CFBundleGetBundleWithIdentifier(CFSTR("com.apple.CFNetwork"));
+    }
+    if (bundle) {
+        CFTypeRef v = CFBundleGetValueForInfoDictionaryKey(bundle, kCFBundleVersionKey);
+        if (v && CFGetTypeID(v) == CFStringGetTypeID()) {
+            char buf[64] = {0};
+            if (CFStringGetCString(static_cast<CFStringRef>(v), buf, sizeof(buf), kCFStringEncodingUTF8)) {
+                ver = buf;
+            }
+        }
+    }
+    return ver.empty() ? "1410.0.3" : ver;
+}
+
+std::string try_read_real_udid() {
+    using MgFn = CFTypeRef (*)(CFStringRef);
+    MgFn fn = reinterpret_cast<MgFn>(dlsym(RTLD_DEFAULT, "MGCopyAnswer"));
+    if (!fn) {
+        if (void *h = dlopen("/usr/lib/libMobileGestalt.dylib", RTLD_LAZY | RTLD_LOCAL)) {
+            fn = reinterpret_cast<MgFn>(dlsym(h, "MGCopyAnswer"));
+        }
+    }
+    if (!fn) return "";
+    CFTypeRef ans = fn(CFSTR("UniqueDeviceID"));
+    if (!ans) return "";
+    std::string out;
+    if (CFGetTypeID(ans) == CFStringGetTypeID()) {
+        char buf[128] = {0};
+        if (CFStringGetCString(static_cast<CFStringRef>(ans), buf, sizeof(buf), kCFStringEncodingUTF8)) {
+            out = buf;
+        }
+    }
+    CFRelease(ans);
+    if (out.size() < 20) return "";
+    for (char &c : out) c = static_cast<char>(std::toupper(static_cast<unsigned char>(c)));
+    return out;
+}
+
+std::string generate_random_hex_udid() {
+    uint8_t raw[20] = {0};
+    arc4random_buf(raw, sizeof(raw));
+    static const char kHex[] = "0123456789ABCDEF";
+    std::string out;
+    out.reserve(40);
+    for (uint8_t b : raw) {
+        out.push_back(kHex[(b >> 4) & 0xF]);
+        out.push_back(kHex[b & 0xF]);
+    }
+    return out;
+}
+
+std::string sha256_hex_upper(const std::string &input) {
+    uint8_t digest[CC_SHA256_DIGEST_LENGTH] = {0};
+    CC_SHA256(input.data(), static_cast<CC_LONG>(input.size()), digest);
+    static const char kHex[] = "0123456789ABCDEF";
+    std::string out;
+    out.reserve(64);
+    for (uint8_t b : digest) {
+        out.push_back(kHex[(b >> 4) & 0xF]);
+        out.push_back(kHex[b & 0xF]);
+    }
+    return out;
+}
+
+void ensure_dir_recursive(const std::string &dir) {
+    if (dir.empty()) return;
+    size_t pos = 0;
+    while ((pos = dir.find('/', pos + 1)) != std::string::npos) {
+        std::string sub = dir.substr(0, pos);
+        if (!sub.empty()) ::mkdir(sub.c_str(), 0755);
+    }
+    ::mkdir(dir.c_str(), 0755);
+}
+
+std::string load_or_create_device_id(const char *storage_dir) {
+    std::string id_file;
+    if (storage_dir && storage_dir[0] != '\0') {
+        id_file = std::string(storage_dir) + "/device_id.txt";
+        std::ifstream ifs(id_file);
+        if (ifs.is_open()) {
+            std::string saved;
+            std::getline(ifs, saved);
+            while (!saved.empty() && (saved.back() == '\r' || saved.back() == '\n' || saved.back() == ' ')) {
+                saved.pop_back();
+            }
+            if (saved.size() >= 20 && saved.size() < 60) {
+                return saved;
+            }
+        }
+    }
+
+    // Prefer real hardware UDID when accessible; otherwise generate a per-install persistent 40-char hex UDID
+    std::string udid = try_read_real_udid();
+    if (udid.empty()) {
+        udid = generate_random_hex_udid();
+    }
+
+    if (!id_file.empty()) {
+        ensure_dir_recursive(storage_dir);
+        std::ofstream ofs(id_file, std::ios::trunc);
+        if (ofs.is_open()) {
+            ofs << udid << "\n";
+        }
+    }
+    return udid;
+}
+
+void copy_cstr(char *dst, size_t dst_sz, const std::string &src) {
+    if (!dst || dst_sz == 0) return;
+    std::snprintf(dst, dst_sz, "%s", src.c_str());
+}
+
 } // namespace
 
 extern "C" {
@@ -81,6 +218,55 @@ void atk_free_string(char *str) {
 
 void atk_set_logging(int enabled) {
     atk::set_logging(enabled != 0);
+}
+
+int32_t atk_detect_device_info(
+    const char *storage_dir,
+    atk_device_info_t *out_info
+) {
+    if (!out_info) return ATK_ERR_INVALID_ARG;
+    std::memset(out_info, 0, sizeof(*out_info));
+
+#if TARGET_OS_IPHONE
+    std::string model = read_sysctl_string("hw.machine");
+    if (model.empty() || model == "arm64" || model == "x86_64") {
+        model = "iPhone14,5";
+    }
+    std::string os_name = "iPhone OS";
+#else
+    std::string model = read_sysctl_string("hw.model");
+    if (model.empty()) model = "MacBookPro18,3";
+    std::string os_name = "macOS";
+#endif
+
+    std::string os_ver = read_sysctl_string("kern.osproductversion");
+    if (os_ver.empty()) os_ver = "16.7.16";
+
+    std::string build_ver = read_sysctl_string("kern.osversion");
+    if (build_ver.empty()) build_ver = "20H358";
+
+    std::string darwin_ver = read_sysctl_string("kern.osrelease");
+    if (darwin_ver.empty()) darwin_ver = "22.6.0";
+
+    std::string cfnet_ver = read_cfnetwork_version();
+    std::string udid = load_or_create_device_id(storage_dir);
+    std::string lu = sha256_hex_upper(udid);
+
+    std::string client_info = "<" + model + "> <" + os_name + ";" + os_ver + ";" + build_ver +
+                              "> <com.apple.AuthKit/1 (com.apple.akd/1.0)>";
+    std::string user_agent = "akd/1.0 CFNetwork/" + cfnet_ver + " Darwin/" + darwin_ver;
+
+    copy_cstr(out_info->model, sizeof(out_info->model), model);
+    copy_cstr(out_info->os_name, sizeof(out_info->os_name), os_name);
+    copy_cstr(out_info->os_version, sizeof(out_info->os_version), os_ver);
+    copy_cstr(out_info->build_version, sizeof(out_info->build_version), build_ver);
+    copy_cstr(out_info->darwin_version, sizeof(out_info->darwin_version), darwin_ver);
+    copy_cstr(out_info->cfnetwork_ver, sizeof(out_info->cfnetwork_ver), cfnet_ver);
+    copy_cstr(out_info->device_id, sizeof(out_info->device_id), udid);
+    copy_cstr(out_info->local_user_id, sizeof(out_info->local_user_id), lu);
+    copy_cstr(out_info->client_info, sizeof(out_info->client_info), client_info);
+    copy_cstr(out_info->user_agent, sizeof(out_info->user_agent), user_agent);
+    return ATK_OK;
 }
 
 int32_t atk_init(

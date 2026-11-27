@@ -57,29 +57,31 @@ public struct AnisetteClientConfig: Equatable, Sendable {
     public init(
         binariesDirectory: URL = AnisetteClientConfig.defaultBinariesDirectory(),
         storageDirectory: URL = AnisetteClientConfig.defaultStorageDirectory(),
-        deviceID: String = AnisetteClientConfig.generateRandomUDID(),
+        deviceID: String? = nil,
         localUserID: String? = nil,
-        clientInfo: String = AnisetteClientConfig.defaultIOSClientInfo,
-        userAgent: String = AnisetteClientConfig.defaultIOSUserAgent,
+        clientInfo: String? = nil,
+        userAgent: String? = nil,
         appName: String = "com.apple.akd",
         lookupURL: URL = AnisetteClientConfig.defaultLookupURL,
         serialNumber: String = "0",
-        locale: String = "en_US",
-        timeZone: String = "UTC",
+        locale: String? = nil,
+        timeZone: String? = nil,
         defaultRoutingInfo: UInt64 = AnisetteClientConfig.defaultRoutingInfo,
         requestTimeout: TimeInterval = 20
     ) {
+        let detected = AnisetteDeviceIdentity.current(storageDirectory: storageDirectory)
+        let resolvedDeviceID = deviceID ?? detected.deviceID
         self.binariesDirectory = binariesDirectory
         self.storageDirectory = storageDirectory
-        self.deviceID = deviceID
-        self.localUserID = localUserID ?? AnisetteClientConfig.sha256HexUpper(deviceID)
-        self.clientInfo = clientInfo
-        self.userAgent = userAgent
+        self.deviceID = resolvedDeviceID
+        self.localUserID = localUserID ?? (deviceID == nil ? detected.localUserID : AnisetteClientConfig.sha256HexUpper(resolvedDeviceID))
+        self.clientInfo = clientInfo ?? detected.clientInfo
+        self.userAgent = userAgent ?? detected.userAgent
         self.appName = appName
         self.lookupURL = lookupURL
         self.serialNumber = serialNumber
-        self.locale = locale
-        self.timeZone = timeZone
+        self.locale = locale ?? detected.locale
+        self.timeZone = timeZone ?? detected.timeZone
         self.defaultRoutingInfo = defaultRoutingInfo
         self.requestTimeout = requestTimeout
     }

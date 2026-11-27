@@ -26,9 +26,32 @@ typedef struct {
     size_t length;
 } atk_buffer_t;
 
+typedef struct {
+    char model[64];          /* e.g. "iPhone10,2", "iPhone16,1" */
+    char os_name[32];        /* e.g. "iPhone OS" or "macOS" */
+    char os_version[32];     /* e.g. "16.7.16", "17.6.1" */
+    char build_version[32];  /* e.g. "20H358", "21G93" */
+    char darwin_version[32]; /* e.g. "22.6.0" */
+    char cfnetwork_ver[32];  /* e.g. "1410.0.3" */
+    char device_id[64];      /* Persistent 40-char uppercase hex UDID (real if permitted, else persisted per-app) */
+    char local_user_id[72];  /* 64-char uppercase hex SHA-256(device_id) */
+    char client_info[256];   /* "<model> <os_name;os_version;build_version> <com.apple.AuthKit/1 (com.apple.akd/1.0)>" */
+    char user_agent[160];    /* "akd/1.0 CFNetwork/<cfnet> Darwin/<darwin>" */
+} atk_device_info_t;
+
 void atk_free_buffer(atk_buffer_t *buf);
 void atk_free_string(char *str);
 void atk_set_logging(int enabled);
+
+/*
+ * Automatically detect the host iOS/macOS device hardware model, OS/build/CFNetwork/Darwin
+ * versions, and resolve or create a persistent per-device UDID stored inside `storage_dir`.
+ * Works on non-jailbroken iOS 14+ without any private entitlements.
+ */
+int32_t atk_detect_device_info(
+    const char *storage_dir,
+    atk_device_info_t *out_info
+);
 
 /*
  * Initialize the single-VM Unicorn ARM64 TCI CoreADI runtime with user-provided/downloaded

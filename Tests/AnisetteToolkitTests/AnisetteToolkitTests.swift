@@ -85,6 +85,16 @@ final class AnisetteToolkitTests: XCTestCase {
         let infoResp = server.handleRequest(infoReq)
         XCTAssertEqual(infoResp.statusCode, 200)
         let dict = try XCTUnwrap(JSONSerialization.jsonObject(with: infoResp.body) as? [String: String])
-        XCTAssertEqual(dict["client_info"], AnisetteClientConfig.defaultIOSClientInfo)
+        XCTAssertEqual(dict["client_info"], cfg.clientInfo)
+        XCTAssertTrue(cfg.clientInfo.contains("com.apple.AuthKit/1"))
+        XCTAssertEqual(cfg.localUserID.count, 64)
+
+        // Confirm deviceID persists cleanly across subsequent AnisetteClientConfig creations
+        let cfg2 = AnisetteClientConfig(
+            binariesDirectory: tempDir.appendingPathComponent("bins"),
+            storageDirectory: tempDir.appendingPathComponent("adi")
+        )
+        XCTAssertEqual(cfg.deviceID, cfg2.deviceID)
+        XCTAssertEqual(cfg.localUserID, cfg2.localUserID)
     }
 }

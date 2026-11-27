@@ -10,6 +10,7 @@ On-device iOS Apple CoreADI (`adid` + `akd`) toolkit for **non-jailbroken iOS 14
   - `ADISandboxHooks`: Isolates `adi.pb` storage inside the app sandbox, overrides `UniqueDeviceID` via `MGCopyAnswer`, and satisfies `SecTask` / `ptrace` / `bootstrap` checks.
   - `AnisetteCore`: Minimal pure-C ABI (`CAnisetteCore.h`) + pure-zlib `.zip` extractor (`atk_zip_extract_entry`).
 - **`Sources/AnisetteToolkit/` (Swift)**:
+  - `AnisetteDeviceIdentity`: Automatically detects the user's real iOS hardware model (`hw.machine`), iOS version, build number, CFNetwork/Darwin versions, locale, timezone, and persists a stable per-device UDID (`device_id.txt`) so every user's iPhone/iPad generates matching Anisette headers automatically.
   - `AnisetteBinaryManager`: On first app launch, downloads `adid` and `akd` from app/user-configured URLs (direct links or a `.zip` bundle) or imports local files, verifies Mach-O 64-bit magic + optional SHA-256, and caches them inside `Application Support/AnisetteToolkit/bins/`. **Zero Apple binaries are committed to the repo or bundled in the IPA.**
   - `AnisetteClient`: Async Swift API + automatic Apple GrandSlam provisioning (`GsService2/lookup` → `midStartProvisioning` → `midFinishProvisioning`) + OTP generation (`AnisetteData`).
   - `AnisetteLocalServer`: Optional zero-dependency POSIX HTTP/1.1 loopback server (`http://127.0.0.1:6969`) compatible with SideStore & AltStore v1/v3 Anisette Server URLs.
