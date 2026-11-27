@@ -78,8 +78,10 @@ public final class AnisetteClient: @unchecked Sendable {
 
     public func isMachineProvisioned(dsid: UInt64 = 0) -> Bool {
         let target = (dsid == 0) ? AnisetteClientConfig.anonymousMachineDSID : dsid
-        if atk_is_machine_provisioned(target) == 0 { return true }
-        return dsid == 0 && atk_is_machine_provisioned(0) == 0
+        return AnisetteLargeStackWorker.shared.runSync {
+            if atk_is_machine_provisioned(target) == 0 { return true }
+            return dsid == 0 && atk_is_machine_provisioned(0) == 0
+        }
     }
 
     /// Generates fresh `AnisetteData` (auto-provisioning with Apple GrandSlam on first run if needed).
@@ -194,11 +196,15 @@ public final class AnisetteClient: @unchecked Sendable {
     }
 
     public func destroyProvisioningSession(_ session: UInt32) {
-        _ = atk_destroy_session(session)
+        AnisetteLargeStackWorker.shared.runSync {
+            _ = atk_destroy_session(session)
+        }
     }
 
     public func eraseProvisioning(dsid: UInt64 = 0) {
-        _ = atk_erase_provisioning(dsid)
+        AnisetteLargeStackWorker.shared.runSync {
+            _ = atk_erase_provisioning(dsid)
+        }
     }
 
     public func clientInfoDictionary() -> [String: String] {
@@ -283,8 +289,18 @@ public final class AnisetteClient: @unchecked Sendable {
         try await endProvisioningSession(session: session, ptm: ptm, tk: tk)
         sessionConsumed = true
 
-        if let rinfo = discoveredRinfo, rinfo != 0 {
-            _ = atk_set_routing_info(dsid, rinfo)
+        let resolvedRinfo: UInt64? = AnisetteLargeStackWorker.shared.runSync {
+            var nativeRinfo: UInt64 = 0
+            if atk_get_routing_info(dsid, &nativeRinfo) == 0 && nativeRinfo != 0 {
+                return nativeRinfo
+            }
+            if let rinfo = discoveredRinfo, rinfo != 0 {
+                _ = atk_set_routing_info(dsid, rinfo)
+                return rinfo
+            }
+            return nil
+        }
+        if let rinfo = resolvedRinfo {
             stateLock.lock()
             cachedRoutingInfo = rinfo
             stateLock.unlock()
@@ -299,23 +315,27 @@ public final class AnisetteClient: @unchecked Sendable {
         otp: Data,
         customHeaders: [String: String]
     ) -> AnisetteData {
-        var rinfo: UInt64 = 0
-        if atk_get_routing_info(dsid, &rinfo) != 0 || rinfo == 0 {
+        var rinfo: UInt64 = AnisetteLargeStackWorker.shared.runSync {
+            var nativeRinfo: UInt64 = 0
+            return (atk_get_routing_info(dsid, &nativeRinfo) == 0 && nativeRinfo != 0) ? nativeRinfo : 0
+        }
+        if rinfo == 0 {
             stateLock.lock()
             rinfo = cachedRoutingInfo
             stateLock.unlock()
         }
-        if let overrideStr = customHeaders["X-Apple-I-MD-RINFO"], let parsed = UInt64(overrideStr) {
+        if let overrideStr = customHeaders["X-Apple-I-MD-RINFO"], let parsed = UInt64(overrideStr), parsed != 0 {
             rinfo = parsed
         }
 
+        let resolvedClientInfo = customHeaders["X-MMe-Client-Info"] ?? customHeaders["X-Mme-Client-Info"] ?? config.clientInfo
         return AnisetteData(
             machineID: mid.base64EncodedString(),
             oneTimePassword: otp.base64EncodedString(),
             routingInfo: rinfo,
             deviceUniqueIdentifier: customHeaders["X-Mme-Device-Id"] ?? config.deviceID,
             deviceSerialNumber: customHeaders["X-Apple-I-SRL-NO"] ?? config.serialNumber,
-            deviceDescription: customHeaders["X-Mme-Client-Info"] ?? config.clientInfo,
+            deviceDescription: resolvedClientInfo,
             localUserID: customHeaders["X-Apple-I-MD-LU"] ?? config.localUserID,
             date: Date(),
             locale: customHeaders["X-Apple-Locale"] ?? config.locale,
@@ -326,17 +346,20 @@ public final class AnisetteClient: @unchecked Sendable {
     private func makeGrandSlamRequest(url: URL, method: String, customHeaders: [String: String]) -> URLRequest {
         var req = URLRequest(url: url, timeoutInterval: config.requestTimeout)
         req.httpMethod = method
+        let effectiveUA = customHeaders["User-Agent"] ?? config.userAgent
+        let effectiveCI = customHeaders["X-MMe-Client-Info"] ?? customHeaders["X-Mme-Client-Info"] ?? config.clientInfo
         req.setValue("text/x-xml-plist", forHTTPHeaderField: "Content-Type")
         req.setValue("*/*", forHTTPHeaderField: "Accept")
-        req.setValue(config.userAgent, forHTTPHeaderField: "User-Agent")
+        req.setValue(effectiveUA, forHTTPHeaderField: "User-Agent")
         req.setValue(config.deviceID, forHTTPHeaderField: "X-Mme-Device-Id")
-        req.setValue(config.clientInfo, forHTTPHeaderField: "X-Mme-Client-Info")
+        req.setValue(effectiveCI, forHTTPHeaderField: "X-MMe-Client-Info")
         req.setValue(config.localUserID, forHTTPHeaderField: "X-Apple-I-MD-LU")
         req.setValue(config.serialNumber, forHTTPHeaderField: "X-Apple-I-SRL-NO")
         req.setValue(config.locale, forHTTPHeaderField: "X-Apple-Locale")
         req.setValue(config.timeZone, forHTTPHeaderField: "X-Apple-I-TimeZone")
         req.setValue(AnisetteData.formatISO8601UTC(Date()), forHTTPHeaderField: "X-Apple-I-Client-Time")
         for (k, v) in customHeaders {
+            if k.caseInsensitiveCompare("X-Apple-I-MD-RINFO") == .orderedSame { continue }
             req.setValue(v, forHTTPHeaderField: k)
         }
         return req
@@ -373,11 +396,14 @@ public final class AnisetteClient: @unchecked Sendable {
                 }
             }
         }
-        if let plist = try? PropertyListSerialization.propertyList(from: plistData, options: [], format: nil) as? [String: Any],
-           let respDict = plist["Response"] as? [String: Any] {
-            for key in ["X-Apple-I-MD-RINFO", "routing-info"] {
-                if let s = respDict[key] as? String, let parsed = UInt64(s) { return parsed }
-                if let n = respDict[key] as? NSNumber { return n.uint64Value }
+        if let plist = try? PropertyListSerialization.propertyList(from: plistData, options: [], format: nil) as? [String: Any] {
+            for containerKey in ["Response", "Header"] {
+                if let dict = plist[containerKey] as? [String: Any] {
+                    for key in ["X-Apple-I-MD-RINFO", "rinfo", "routing-info", "routingInfo"] {
+                        if let s = dict[key] as? String, let parsed = UInt64(s), parsed != 0 { return parsed }
+                        if let n = dict[key] as? NSNumber, n.uint64Value != 0 { return n.uint64Value }
+                    }
+                }
             }
         }
         return nil
@@ -420,6 +446,20 @@ internal final class AnisetteLargeStackWorker: @unchecked Sendable {
         queue.append(block)
         condition.signal()
         condition.unlock()
+    }
+
+    func runSync<T>(_ work: @escaping () -> T) -> T {
+        if Thread.current === thread {
+            return work()
+        }
+        let sem = DispatchSemaphore(value: 0)
+        var result: T?
+        enqueue {
+            result = work()
+            sem.signal()
+        }
+        sem.wait()
+        return result!
     }
 
     fileprivate func runLoop() {
