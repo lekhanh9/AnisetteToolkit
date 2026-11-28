@@ -55,7 +55,7 @@ int32_t atk_detect_device_info(
 
 /*
  * Initialize the single-VM Unicorn ARM64 TCI CoreADI runtime with user-provided/downloaded
- * Mach-O `adid` and `akd` binaries (pure RW mapping, ZERO JIT, ZERO PROT_EXEC).
+ * Mach-O `adid` and `akd` binaries (software TCI, RW memory only).
  */
 int32_t atk_init(
     const char *adid_path,

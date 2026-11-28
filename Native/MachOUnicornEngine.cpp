@@ -1381,8 +1381,8 @@ bool MachOUnicornEngine::load_adid(const std::string &adid_path, std::string &er
         }
     }
 
-    // Patch FairPlayIOKit storage crypto wrappers (encrypt & decrypt) with pure-software AES-128-CBC SVC hooks
-    // so non-jailbroken sideload apps require ZERO FairPlayIOKitUserClient private entitlements and ZERO JIT.
+    // Patch FairPlayIOKit storage crypto wrappers (encrypt & decrypt) with software AES-128-CBC SVC hooks
+    // so sandboxed iOS apps do not require the private FairPlayIOKitUserClient entitlement.
     uint64_t fp_enc_addr = 0, fp_dec_addr = 0;
     scan_fairplay_storage_wrappers(adid_mem_, text_sz, &fp_enc_addr, &fp_dec_addr);
     if (!fp_enc_addr) fp_enc_addr = reinterpret_cast<uint64_t>(adid_mem_) + kAdidFpEncryptFallbackOffset;

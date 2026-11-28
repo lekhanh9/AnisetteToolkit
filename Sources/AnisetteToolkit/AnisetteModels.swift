@@ -1,18 +1,15 @@
 import Foundation
 import CommonCrypto
 
-/// Runtime source for obtaining the Mach-O ARM64 `adid` and `akd` binaries on first launch
-/// so no proprietary Apple binaries are committed to source control or bundled in an IPA.
+/// Runtime source for obtaining the ARM64 Mach-O `adid` and `akd` binaries on first launch.
 public enum AnisetteBinarySource: Equatable, Sendable {
-    /// Official Apple CDN IPSW URL (iOS 16.7.16 / 20H392) used for zero-DMCA on-device
-    /// HTTP Range extraction of `adid` and `akd` (~10 MB downloaded out of 6.15 GB).
+    /// Default Apple CDN IPSW URL (iOS 16.7.16 / 20H392) used for streaming HTTP Range extraction.
     public static let defaultAppleIOS16IPSWURL = URL(
         string: "https://updates.cdn-apple.com/2025FallFCS/fullrestores/122-76738/B6C604B4-548E-401F-BBFF-916E3FFDF235/iPhone_5.5_P3_16.7.16_20H392_Restore.ipsw"
     )!
 
     /// Extract `/usr/libexec/adid` and `/System/Library/PrivateFrameworks/AuthKit.framework/akd`
-    /// directly from Apple's official CDN IPSW via HTTP Range requests (~10 MB total).
-    /// Also supports local `file://` IPSW URLs. Zero third-party re-hosting and zero DMCA risk.
+    /// directly from an Apple CDN IPSW via HTTP Range requests (or a local `file://` IPSW).
     case appleOfficialIPSW(
         url: URL = AnisetteBinarySource.defaultAppleIOS16IPSWURL,
         adidSHA256: String? = nil,

@@ -3,8 +3,8 @@ import Darwin
 import CommonCrypto
 import CAnisetteCore
 
-/// Downloads, validates (Mach-O 64-bit + SHA-256), extracts, and caches `adid` and `akd`
-/// inside the app's sandbox on first launch so zero Apple binaries are ever bundled in the repo or IPA.
+/// Extracts, verifies (Mach-O 64-bit and optional SHA-256), and caches `adid` and `akd`
+/// in the app sandbox on first launch.
 public enum AnisetteBinaryManager {
     public static let adidFileName = "adid"
     public static let akdFileName = "akd"

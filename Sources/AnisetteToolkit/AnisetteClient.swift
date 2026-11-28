@@ -1,8 +1,7 @@
 import Foundation
 import CAnisetteCore
 
-/// High-level non-jailbreak iOS Anisette client running genuine iOS `adid` + `akd`
-/// inside Unicorn ARM64 TCI (ZERO JIT, ZERO jailbreak, ZERO Apple binaries bundled).
+/// Async iOS Anisette client that runs `adid` and `akd` inside Unicorn ARM64 TCI.
 public final class AnisetteClient: @unchecked Sendable {
     public let config: AnisetteClientConfig
 
