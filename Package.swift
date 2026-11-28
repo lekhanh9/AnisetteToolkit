@@ -11,6 +11,10 @@ let package = Package(
         .library(
             name: "AnisetteToolkit",
             targets: ["AnisetteToolkit"]
+        ),
+        .executable(
+            name: "anisette-cli",
+            targets: ["AnisetteCLI"]
         )
     ],
     dependencies: [],
@@ -42,6 +46,11 @@ let package = Package(
             name: "AnisetteToolkit",
             dependencies: ["CAnisetteCore"],
             path: "Sources/AnisetteToolkit"
+        ),
+        .executableTarget(
+            name: "AnisetteCLI",
+            dependencies: ["AnisetteToolkit"],
+            path: "Sources/AnisetteCLI"
         ),
         .testTarget(
             name: "AnisetteToolkitTests",

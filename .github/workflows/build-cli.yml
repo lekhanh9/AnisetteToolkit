@@ -1,0 +1,69 @@
+name: Build CLI
+
+on:
+  push:
+    branches: [master, main]
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Run unit tests
+        run: swift test
+
+      - name: Build macOS release CLI
+        run: |
+          mkdir -p dist
+          swift build -c release --product anisette-cli
+          cp .build/release/anisette-cli dist/anisette-cli-macos-arm64
+
+      - name: Smoke test macOS CLI
+        run: |
+          ./dist/anisette-cli-macos-arm64 identity --json
+          ./dist/anisette-cli-macos-arm64 headers --dir /tmp/atk-mac-test --json --verbose
+
+      - name: Build AnisetteToolkit for iOS
+        run: |
+          xcodebuild build \
+            -scheme AnisetteToolkit \
+            -destination 'generic/platform=iOS' \
+            -configuration Release \
+            -derivedDataPath .derived \
+            CODE_SIGNING_ALLOWED=NO
+
+      - name: Link standalone iOS ARM64 CLI
+        run: |
+          set -euo pipefail
+          LIBUNICORN=$(find .derived -path '*/ios-arm64/libunicorn.a' | head -n 1)
+          MOD_DIR=$(dirname "$(find .derived/Build/Products/Release-iphoneos -name 'AnisetteToolkit.swiftmodule' | head -n 1)")
+          if [ "$(basename "$MOD_DIR")" = "AnisetteToolkit.swiftmodule" ]; then
+            MOD_DIR=$(dirname "$MOD_DIR")
+          fi
+          ATK_OBJS=$(find .derived/Build/Intermediates.noindex -path '*/Release-iphoneos/AnisetteToolkit.build/Objects-normal/arm64/*.o')
+          CORE_OBJS=$(find .derived/Build/Intermediates.noindex -path '*/Release-iphoneos/CAnisetteCore.build/Objects-normal/arm64/*.o')
+
+          echo "LIBUNICORN=$LIBUNICORN"
+          echo "MOD_DIR=$MOD_DIR"
+          xcrun --sdk iphoneos swiftc -O -parse-as-library \
+            -target arm64-apple-ios14.0 \
+            -I "$MOD_DIR" \
+            -I Native/include \
+            Sources/AnisetteCLI/AnisetteCLI.swift \
+            $ATK_OBJS \
+            $CORE_OBJS \
+            "$LIBUNICORN" \
+            -lc++ -lz -lcompression \
+            -framework Foundation -framework CoreFoundation -framework Security \
+            -o dist/anisette-cli-ios-arm64
+
+          file dist/anisette-cli-ios-arm64
+          otool -L dist/anisette-cli-ios-arm64
+
+      - name: Upload binaries
+        uses: actions/upload-artifact@v4
+        with:
+          name: anisette-cli-binaries
+          path: dist/
