@@ -1,0 +1,172 @@
+name: Inspect macOS & Xcode Auth Protocol Metadata
+
+on:
+  workflow_dispatch:
+
+jobs:
+  inspect:
+    runs-on: macos-15
+    steps:
+      - name: Collect macOS & Xcode environment info
+        run: |
+          mkdir -p reports
+          {
+            echo "================================================================"
+            echo "1. RUNNER ENVIRONMENT (macOS + Xcode)"
+            echo "================================================================"
+            sw_vers
+            uname -a
+            echo "--- Darwin / CFNetwork ---"
+            sysctl -n kern.osrelease
+            plutil -p /System/Library/Frameworks/CFNetwork.framework/Resources/Info.plist 2>/dev/null | grep -E "CFBundleVersion|CFBundleShortVersionString" || true
+            echo "--- Xcode ---"
+            xcode-select -p
+            xcodebuild -version
+            echo "--- Available Xcode Auth/Portal Frameworks ---"
+            find "$(xcode-select -p)/.." -maxdepth 4 \( -name "*DVT*Portal*" -o -name "*DVT*Foundation*" -o -name "*DVT*Services*" -o -name "*Auth*" -o -name "*AppStoreConnect*" \) 2>/dev/null | sort
+          } > reports/01-env.txt
+          cat reports/01-env.txt
+
+      - name: Probe live macOS AuthKit AKDevice client metadata (no login)
+        run: |
+          cat << 'EOF' > /tmp/probe_akdevice.m
+          #import <Foundation/Foundation.h>
+          #import <dlfcn.h>
+          #import <objc/runtime.h>
+          #import <objc/message.h>
+
+          int main(int argc, const char * argv[]) {
+              @autoreleasepool {
+                  void *h = dlopen("/System/Library/PrivateFrameworks/AuthKit.framework/AuthKit", RTLD_NOW);
+                  printf("dlopen AuthKit: %p\n", h);
+                  Class akDeviceCls = NSClassFromString(@"AKDevice");
+                  if (!akDeviceCls) {
+                      printf("AKDevice class not found\n");
+                      return 0;
+                  }
+                  id dev = ((id (*)(id, SEL))objc_msgSend)(akDeviceCls, sel_registerName("currentDevice"));
+                  NSArray *sels = @[
+                      @"serverFriendlyDescription",
+                      @"modelNumber",
+                      @"ROMAddress",
+                      @"MLBSerialNumber",
+                      @"serialNumber",
+                      @"uniqueDeviceIdentifier",
+                      @"enclosureColor",
+                      @"locale",
+                      @"userChosenName",
+                      @"linkType"
+                  ];
+                  for (NSString *name in sels) {
+                      SEL s = sel_registerName(name.UTF8String);
+                      if ([dev respondsToSelector:s]) {
+                          id val = ((id (*)(id, SEL))objc_msgSend)(dev, s);
+                          printf("AKDevice.%s = %s\n", name.UTF8String, val ? [[val description] UTF8String] : "(nil)");
+                      }
+                  }
+                  Class urlBagCls = NSClassFromString(@"AKURLBag");
+                  printf("AKURLBag class: %p\n", urlBagCls);
+                  // Print AKDevice methods
+                  unsigned int count = 0;
+                  Method *methods = class_copyMethodList(akDeviceCls, &count);
+                  printf("\n--- AKDevice instance methods (%u) ---\n", count);
+                  for (unsigned int i = 0; i < count; i++) {
+                      printf("  -%s\n", sel_getName(method_getName(methods[i])));
+                  }
+                  free(methods);
+              }
+              return 0;
+          }
+          EOF
+          clang -fobjc-arc -framework Foundation /tmp/probe_akdevice.m -o /tmp/probe_akdevice
+          /tmp/probe_akdevice > reports/02-akdevice-live.txt 2>&1 || true
+          rm -f /tmp/probe_akdevice.m /tmp/probe_akdevice
+          cat reports/02-akdevice-live.txt
+
+      - name: Inspect Xcode DVTFoundation / DVTPortal auth interfaces & strings
+        run: |
+          XCODE_CONTENTS="$(dirname "$(xcode-select -p)")"
+          {
+            echo "================================================================"
+            echo "3. XCODE FRAMEWORKS (DVTFoundation / DVTPortal / DVTServices)"
+            echo "================================================================"
+            for fw in \
+              "$XCODE_CONTENTS/SharedFrameworks/DVTFoundation.framework/Versions/A/DVTFoundation" \
+              "$XCODE_CONTENTS/SharedFrameworks/DVTPortal.framework/Versions/A/DVTPortal" \
+              "$XCODE_CONTENTS/SharedFrameworks/DVTServices.framework/Versions/A/DVTServices" \
+              "$XCODE_CONTENTS/Frameworks/IDEFoundation.framework/Versions/A/IDEFoundation"
+            do
+              if [ -f "$fw" ]; then
+                echo ""
+                echo ">>> BINARY: $fw"
+                echo "--- otool -L (Auth/AppleID/DVT deps) ---"
+                otool -L "$fw" | grep -iE "Auth|AppleID|DVT|Portal|Service|Account" || true
+                echo "--- Protocol strings (headers / URLs / gs tokens) ---"
+                strings -n 6 "$fw" | grep -E "com\.apple\.gs\.|X-Apple-|X-MMe-|X-Mme-|X-Xcode-|developerservices2|gsa\.apple\.com|apptokens|GsService2|AuthKit/|akd/|text/x-xml-plist|text/xml|QH65B2|XABBG36SBA" | sort -u | head -n 300 || true
+                echo "--- ObjC / exported symbols (Account / Portal / Auth / Token) ---"
+                nm -gU "$fw" 2>/dev/null | grep -iE "AppleID|GrandSlam|DeveloperAccount|PortalSession|ServicesSession|AppToken|Anisette|AuthKit|GSToken|XcodeAuth" | head -n 200 || true
+              fi
+            done
+          } > reports/03-xcode-frameworks.txt
+          wc -l reports/03-xcode-frameworks.txt
+
+      - name: Inspect macOS AppleIDAuthSupport & AuthKit from dyld_shared_cache (in-place, no binaries uploaded)
+        run: |
+          brew install blacktop/tap/ipsw
+          mkdir -p /tmp/mac_auth_tmp
+          DSC="/System/Volumes/Preboot/Cryptexes/OS/System/Library/dyld/dyld_shared_cache_arm64e"
+          if [ ! -f "$DSC" ]; then
+            DSC="/System/Library/dyld/dyld_shared_cache_arm64e"
+          fi
+          echo "Using dyld_shared_cache: $DSC"
+          ipsw dyld extract "$DSC" AppleIDAuthSupport -o /tmp/mac_auth_tmp || true
+          ipsw dyld extract "$DSC" AuthKit -o /tmp/mac_auth_tmp || true
+
+          {
+            echo "================================================================"
+            echo "4. macOS AppleIDAuthSupport & AuthKit (dyld_shared_cache_arm64e)"
+            echo "================================================================"
+            ls -la /tmp/mac_auth_tmp
+            for bin in /tmp/mac_auth_tmp/*; do
+              [ -f "$bin" ] || continue
+              echo ""
+              echo ">>> EXTRACTED: $(basename "$bin")"
+              echo "--- otool -L ---"
+              otool -L "$bin" 2>/dev/null || true
+              echo "--- Exported symbols (apptokens / GrandSlam / Anisette / SRP / ClientInfo) ---"
+              nm -gU "$bin" 2>/dev/null | grep -iE "AppToken|Authenticate|GrandSlam|Anisette|ClientInfo|SRP|Header|Routing|Provision|AppleIDAuthSupport" | head -n 300 || true
+              echo "--- Protocol strings (headers / cpd / apptokens / UA / ClientInfo) ---"
+              strings -n 3 "$bin" | grep -E "^(o|u|t|c|sk|et|cpd|app|svct|loc|pbe|bootstrap|icscrec|prkgen|checksum|apptokens|init|complete|iCloud)$|X-Apple-|X-MMe-|X-Mme-|X-Xcode-|gsa\.apple\.com|GsService2|com\.apple\.gs|AuthKit/|akd/|CFNetwork/|Darwin/|Mac OS X|macOS|text/xml|text/x-xml-plist|application/x-xml-plist|80046|22410|AppleIDAuthSupport" | sort -u | head -n 500 || true
+            done
+
+            if [ -f /tmp/mac_auth_tmp/AuthKit ]; then
+              echo ""
+              echo ">>> AuthKit ObjC methods for key auth classes (ipsw macho dump --objc)"
+              ipsw macho dump --objc /tmp/mac_auth_tmp/AuthKit 2>/dev/null | grep -E "^@interface |^@end|AKSRPAuthentication|AKAppleIDSession|AKDevice|AKAnisette|clientInfo|ClientInfo|UserAgent|userAgent|appToken|AppToken|grandSlam|GrandSlam|headersFor|cpd|RINFO|routingInfo" | head -n 400 || true
+            fi
+
+            if [ -f /tmp/mac_auth_tmp/AppleIDAuthSupport ]; then
+              echo ""
+              echo ">>> AppleIDAuthSupport symbol list (all exported)"
+              nm -gU /tmp/mac_auth_tmp/AppleIDAuthSupport 2>/dev/null | head -n 200 || true
+              echo ""
+              echo ">>> AppleIDAuthSupport strings around apptokens / cpd / headers"
+              strings -n 4 /tmp/mac_auth_tmp/AppleIDAuthSupport | grep -iE "token|cpd|header|client|agent|plist|xml|gsservice|grandslam|anisette|xcode|rinfo|mme|apple-i|mac|darwin|cfnetwork" | sort -u | head -n 400 || true
+            fi
+          } > reports/04-macos-auth-frameworks.txt
+
+          # Clean up extracted Apple binaries immediately — only upload plain-text report
+          rm -rf /tmp/mac_auth_tmp
+          wc -l reports/04-macos-auth-frameworks.txt
+
+      - name: Combine report and upload plain-text analysis artifact
+        run: |
+          cat reports/01-env.txt reports/02-akdevice-live.txt reports/03-xcode-frameworks.txt reports/04-macos-auth-frameworks.txt > reports/macos-auth-report.txt
+          ls -lh reports/
+
+      - name: Upload plain-text protocol report
+        uses: actions/upload-artifact@v4
+        with:
+          name: macos-auth-protocol-report
+          path: reports/macos-auth-report.txt
+          retention-days: 7
