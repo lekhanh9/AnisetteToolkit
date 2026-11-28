@@ -44,13 +44,16 @@ jobs:
           fi
           ATK_OBJS=$(find .derived/Build/Intermediates.noindex -path '*/Release-iphoneos/AnisetteToolkit.build/Objects-normal/arm64/*.o')
           CORE_OBJS=$(find .derived/Build/Intermediates.noindex -path '*/Release-iphoneos/CAnisetteCore.build/Objects-normal/arm64/*.o')
+          MODULEMAP=$(find .derived -name 'CAnisetteCore.modulemap' | head -n 1)
 
           echo "LIBUNICORN=$LIBUNICORN"
           echo "MOD_DIR=$MOD_DIR"
+          echo "MODULEMAP=$MODULEMAP"
           xcrun --sdk iphoneos swiftc -O -parse-as-library \
             -target arm64-apple-ios14.0 \
             -I "$MOD_DIR" \
             -I Native/include \
+            -Xcc -fmodule-map-file="$MODULEMAP" \
             Sources/AnisetteCLI/AnisetteCLI.swift \
             $ATK_OBJS \
             $CORE_OBJS \
