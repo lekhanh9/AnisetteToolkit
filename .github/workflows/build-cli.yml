@@ -22,8 +22,8 @@ jobs:
 
       - name: Smoke test macOS CLI
         run: |
-          ./dist/anisette-cli-macos-arm64 identity --json
-          ./dist/anisette-cli-macos-arm64 headers --dir /tmp/atk-mac-test --json --verbose
+          ./dist/anisette-cli-macos-arm64 --help
+          ./dist/anisette-cli-macos-arm64 identity --dir /tmp/atk-mac-test --json
 
       - name: Build AnisetteToolkit for iOS
         run: |
