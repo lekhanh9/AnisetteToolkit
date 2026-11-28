@@ -105,8 +105,12 @@ public final class AnisetteClient: @unchecked Sendable {
             guard autoProvision &&
                     (code == ATK_ADI_NOT_PROVISIONED.rawValue ||
                      code == ATK_ADI_NEEDS_SYNC.rawValue ||
+                     code == -45050 ||
                      !isMachineProvisioned(dsid: targetDsid)) else {
                 throw AnisetteError.coreFailed(code: code, message: "CoreADI OTP request failed (\(code))")
+            }
+            if code == -45050 {
+                clearLocalProvisioningFiles(dsid: targetDsid)
             }
         }
 
@@ -249,8 +253,21 @@ public final class AnisetteClient: @unchecked Sendable {
             throw AnisetteError.invalidResponse("Missing 'spim' in startMachineProvisioning response")
         }
 
-        // Step 2: Generate CPIM inside Unicorn ARM64 TCI CoreADI
-        let (cpim, session) = try await startProvisioningSession(dsid: dsid, spim: spim)
+        // Step 2: Generate CPIM inside Unicorn ARM64 TCI CoreADI.
+        // If an incompatible/corrupted adi.pb (e.g. from a macOS remote server) is on disk,
+        // CoreADI returns -45050: wipe the local adi.pb and retry once cleanly.
+        let cpim: Data
+        let session: UInt32
+        do {
+            let started = try await startProvisioningSession(dsid: dsid, spim: spim)
+            cpim = started.cpim
+            session = started.session
+        } catch let AnisetteError.coreFailed(code, _) where code == -45050 || code == -45061 {
+            clearLocalProvisioningFiles(dsid: dsid)
+            let started = try await startProvisioningSession(dsid: dsid, spim: spim)
+            cpim = started.cpim
+            session = started.session
+        }
         var sessionConsumed = false
         defer {
             if !sessionConsumed && session != 0 {
@@ -343,25 +360,33 @@ public final class AnisetteClient: @unchecked Sendable {
         )
     }
 
+    private func clearLocalProvisioningFiles(dsid: UInt64) {
+        let fm = FileManager.default
+        let libraryAdi = config.storageDirectory.appendingPathComponent("Library", isDirectory: true).appendingPathComponent("adi.pb")
+        let rootAdi = config.storageDirectory.appendingPathComponent("adi.pb")
+        try? fm.removeItem(at: libraryAdi)
+        try? fm.removeItem(at: rootAdi)
+        eraseProvisioning(dsid: dsid)
+        if dsid != 0 { eraseProvisioning(dsid: 0) }
+    }
+
     private func makeGrandSlamRequest(url: URL, method: String, customHeaders: [String: String]) -> URLRequest {
+        // MidService machine provisioning (start/finishMachineProvisioning) MUST match the
+        // native iOS `adid` binary's platform identity (config.clientInfo / config.userAgent /
+        // config.deviceID / config.localUserID); sending a macOS ClientInfo with an iOS `cpim`
+        // causes Apple's finishMachineProvisioning to reject with HTTP 401.
         var req = URLRequest(url: url, timeoutInterval: config.requestTimeout)
         req.httpMethod = method
-        let effectiveUA = customHeaders["User-Agent"] ?? config.userAgent
-        let effectiveCI = customHeaders["X-MMe-Client-Info"] ?? customHeaders["X-Mme-Client-Info"] ?? config.clientInfo
         req.setValue("text/x-xml-plist", forHTTPHeaderField: "Content-Type")
         req.setValue("*/*", forHTTPHeaderField: "Accept")
-        req.setValue(effectiveUA, forHTTPHeaderField: "User-Agent")
+        req.setValue(config.userAgent, forHTTPHeaderField: "User-Agent")
         req.setValue(config.deviceID, forHTTPHeaderField: "X-Mme-Device-Id")
-        req.setValue(effectiveCI, forHTTPHeaderField: "X-MMe-Client-Info")
+        req.setValue(config.clientInfo, forHTTPHeaderField: "X-MMe-Client-Info")
         req.setValue(config.localUserID, forHTTPHeaderField: "X-Apple-I-MD-LU")
         req.setValue(config.serialNumber, forHTTPHeaderField: "X-Apple-I-SRL-NO")
         req.setValue(config.locale, forHTTPHeaderField: "X-Apple-Locale")
         req.setValue(config.timeZone, forHTTPHeaderField: "X-Apple-I-TimeZone")
         req.setValue(AnisetteData.formatISO8601UTC(Date()), forHTTPHeaderField: "X-Apple-I-Client-Time")
-        for (k, v) in customHeaders {
-            if k.caseInsensitiveCompare("X-Apple-I-MD-RINFO") == .orderedSame { continue }
-            req.setValue(v, forHTTPHeaderField: k)
-        }
         return req
     }
 
