@@ -1,4 +1,5 @@
 import XCTest
+import CAnisetteCore
 @testable import AnisetteToolkit
 
 final class AnisetteToolkitTests: XCTestCase {
@@ -100,5 +101,32 @@ final class AnisetteToolkitTests: XCTestCase {
         // Confirm default official Apple CDN IPSW URL is valid HTTPS
         XCTAssertEqual(AnisetteBinarySource.defaultAppleIOS16IPSWURL.scheme, "https")
         XCTAssertEqual(AnisetteBinarySource.defaultAppleIOS16IPSWURL.host, "updates.cdn-apple.com")
+    }
+
+    func testNormalizeADIUDID() {
+        func normalize(_ input: String) -> String {
+            var buf = [CChar](repeating: 0, count: 64)
+            input.withCString { ptr in
+                atk_normalize_adi_udid(ptr, &buf, buf.count)
+            }
+            return String(cString: buf)
+        }
+
+        let hex40 = "281D3B75EBCD27058D123E072F50DE4C8B881F42"
+        XCTAssertEqual(normalize(hex40), hex40)
+
+        let hex40Lower = "281d3b75ebcd27058d123e072f50de4c8b881f42"
+        XCTAssertEqual(normalize(hex40Lower), hex40Lower)
+
+        let udid25 = "00008110-001234567890001E"
+        XCTAssertEqual(normalize(udid25), udid25)
+
+        let uuid = "EA77863D-AF58-44E5-9105-06903F216950"
+        let normalizedUUID = normalize(uuid)
+        XCTAssertEqual(normalizedUUID.count, 40)
+        XCTAssertTrue(normalizedUUID.allSatisfy { ("0"..."9").contains($0) || ("A"..."F").contains($0) })
+        XCTAssertEqual(normalizedUUID, normalize("  " + uuid + "\n"))
+
+        XCTAssertEqual(normalize("").count, 0)
     }
 }

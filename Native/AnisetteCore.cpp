@@ -195,6 +195,55 @@ std::string load_or_create_device_id(const char *storage_dir) {
     return udid;
 }
 
+bool is_ascii_hex(char c) {
+    return (c >= '0' && c <= '9') || (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F');
+}
+
+bool is_valid_ios_udid(const std::string &value) {
+    if (value.size() == 40) {
+        for (char c : value) {
+            if (!is_ascii_hex(c)) return false;
+        }
+        return true;
+    }
+    // Modern Apple Silicon / A12+ iPhone/iPad UDID format: XXXXXXXX-XXXXXXXXXXXXXXXX (8-16 hex)
+    if (value.size() == 25 && value[8] == '-') {
+        for (size_t i = 0; i < value.size(); ++i) {
+            if (i == 8) continue;
+            if (!is_ascii_hex(value[i])) return false;
+        }
+        return true;
+    }
+    return false;
+}
+
+std::string normalize_adi_udid(const char *custom_udid) {
+    if (!custom_udid || custom_udid[0] == '\0') {
+        return std::string();
+    }
+    std::string raw(custom_udid);
+    while (!raw.empty() && (raw.back() == '\r' || raw.back() == '\n' || raw.back() == ' ' || raw.back() == '\t')) {
+        raw.pop_back();
+    }
+    size_t start = 0;
+    while (start < raw.size() && (raw[start] == ' ' || raw[start] == '\t')) {
+        ++start;
+    }
+    if (start > 0) {
+        raw = raw.substr(start);
+    }
+    if (raw.empty()) {
+        return std::string();
+    }
+    if (is_valid_ios_udid(raw)) {
+        return raw;
+    }
+    // iOS `adid` refuses to cold-reload `adi.pb` when `UniqueDeviceID` is not a valid iOS UDID
+    // format (e.g. a 36-char UUID passed by callers like SideStore). Derive a deterministic 40-char
+    // uppercase hex UDID so `adi.pb` reloads cleanly across restarts.
+    return sha256_hex_upper("AnisetteToolkit-ADI-UDID-v1:" + raw).substr(0, 40);
+}
+
 void copy_cstr(char *dst, size_t dst_sz, const std::string &src) {
     if (!dst || dst_sz == 0) return;
     std::snprintf(dst, dst_sz, "%s", src.c_str());
@@ -203,6 +252,10 @@ void copy_cstr(char *dst, size_t dst_sz, const std::string &src) {
 } // namespace
 
 extern "C" {
+
+void atk_normalize_adi_udid(const char *input, char *out_buf, size_t out_buf_sz) {
+    copy_cstr(out_buf, out_buf_sz, normalize_adi_udid(input));
+}
 
 void atk_free_buffer(atk_buffer_t *buf) {
     if (!buf) return;
@@ -290,7 +343,12 @@ int32_t atk_init(
     char *real = ::realpath(storage_dir, nullptr);
     atk::g_storage_dir = real ? std::string(real) : std::string(storage_dir);
     if (real) std::free(real);
-    atk::g_custom_udid = custom_udid ? std::string(custom_udid) : std::string();
+    std::string raw_udid = custom_udid ? std::string(custom_udid) : std::string();
+    atk::g_custom_udid = normalize_adi_udid(custom_udid);
+    if (!raw_udid.empty() && atk::g_custom_udid != raw_udid) {
+        atk::log_msg("[AnisetteToolkit] Normalized non-UDID device identifier -> %s (40-char ADI UDID)\n",
+                     atk::g_custom_udid.c_str());
+    }
 
     auto vm = std::make_unique<atk::MachOUnicornEngine>();
     std::string err;

@@ -44,6 +44,14 @@ void atk_free_string(char *str);
 void atk_set_logging(int enabled);
 
 /*
+ * Normalize a caller-provided device identifier for CoreADI (`UniqueDeviceID`).
+ * Preserves valid 40-char hex or 25-char `XXXXXXXX-XXXXXXXXXXXXXXXX` iOS UDIDs verbatim,
+ * and deterministically derives a 40-char uppercase hex UDID for any other format (e.g. UUID)
+ * so iOS `adid` can cold-reload `adi.pb` cleanly across app launches.
+ */
+void atk_normalize_adi_udid(const char *input, char *out_buf, size_t out_buf_sz);
+
+/*
  * Automatically detect the host iOS/macOS device hardware model, OS/build/CFNetwork/Darwin
  * versions, and resolve or create a persistent per-device UDID stored inside `storage_dir`.
  * Works on non-jailbroken iOS 14+ without any private entitlements.
